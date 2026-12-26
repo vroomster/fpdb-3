@@ -10,9 +10,10 @@ import os
 import tempfile
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 MAX_ENTRIES = 200
 MAX_ENTRY_BYTES = 8 * 1024 * 1024
@@ -37,6 +38,19 @@ class FailedHand:  # pylint: disable=too-many-instance-attributes  # captures al
     raw_text: str
     replay_text: str
     attempts: int = 1
+    whole_file: Path | None = None  # stands for a file that is read when opened, not for one hand; never persisted
+
+
+def failed_hand(*, site: str, raw_text: str, shared_header: str = "", **context: Any) -> FailedHand:
+    """Describe one failed hand, captured now."""
+    return FailedHand(
+        key=hashlib.sha256(f"{site}\0{raw_text}".encode("utf-8", errors="replace")).hexdigest(),
+        site=site,
+        timestamp=datetime.now().astimezone(),
+        raw_text=raw_text,
+        replay_text=f"{shared_header.rstrip()}\n\n{raw_text.lstrip()}" if shared_header.strip() else raw_text,
+        **{"hand_identifier": None, **context},
+    )
 
 
 class FailedHandRegistry:
@@ -149,59 +163,27 @@ class FailedHandRegistry:
             if self._dirty:
                 self._persist_locked()
 
-    def add(
-        self,
-        *,
-        site: str,
-        converter: str,
-        source: str,
-        mode: str,
-        hand_index: int,
-        failure_type: str,
-        message: str,
-        raw_text: str,
-        shared_header: str = "",
-        hand_identifier: str | None = None,
-    ) -> FailedHand | None:
+    def add(self, **context: Any) -> FailedHand | None:
+        """Describe a failed hand (see ``failed_hand``) and queue it."""
+        return self.add_hand(failed_hand(**context))
+
+    def add_hand(self, hand: FailedHand) -> FailedHand | None:
         """Keep one copy of a failed hand; repeated watched-file retries only bump its count."""
-        raw_size = len(raw_text.encode("utf-8", errors="replace"))
-        if raw_size > MAX_ENTRY_BYTES:
+        entry_size = len(hand.replay_text.encode("utf-8", errors="replace"))
+        if entry_size > min(MAX_ENTRY_BYTES, MAX_TOTAL_BYTES):
             return None
-        key = hashlib.sha256(f"{site}\0{raw_text}".encode("utf-8", errors="replace")).hexdigest()
-        replay_text = f"{shared_header.rstrip()}\n\n{raw_text.lstrip()}" if shared_header.strip() else raw_text
-        if len(replay_text.encode("utf-8", errors="replace")) > MAX_ENTRY_BYTES:
-            return None
-        now = datetime.now().astimezone()
         with self._lock:
-            existing = self._entries.get(key)
+            existing = self._entries.get(hand.key)
             if existing is not None:
                 existing.attempts += 1
-                self._entries.move_to_end(key)
+                self._entries.move_to_end(hand.key)
                 self._schedule_persist_locked()
                 return existing
-            entry = FailedHand(
-                key=key,
-                site=site,
-                converter=converter,
-                source=source,
-                mode=mode,
-                timestamp=now,
-                hand_index=hand_index,
-                hand_identifier=hand_identifier,
-                failure_type=failure_type,
-                message=message,
-                raw_text=raw_text,
-                replay_text=replay_text,
-            )
-            entry_size = len(replay_text.encode("utf-8", errors="replace"))
-            while self._entries and (
-                len(self._entries) >= MAX_ENTRIES or self._bytes + entry_size > MAX_TOTAL_BYTES
-            ):
+            while self._entries and (len(self._entries) >= MAX_ENTRIES or self._bytes + entry_size > MAX_TOTAL_BYTES):
                 _, removed = self._entries.popitem(last=False)
                 self._bytes -= len(removed.replay_text.encode("utf-8", errors="replace"))
-            if entry_size > MAX_TOTAL_BYTES:
-                return None
-            self._entries[key] = entry
+            # A copy: the count of attempts is the queue's own.
+            entry = self._entries[hand.key] = replace(hand)
             self._bytes += entry_size
             self._schedule_persist_locked()
             return entry

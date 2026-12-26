@@ -168,6 +168,7 @@ def test_the_importer_keeps_each_file_s_result(tmp_path) -> None:
         good.path: FileImportResult("Winamax", stored=7, duplicates=2, partial=1),
         bad.path: FileImportResult("PokerStars.COM", errors=1),
     }
+    assert importer.file_results[bad.path].fatal
 
 
 @pytest.mark.parametrize(("detected", "expected"), [("Merge", "Merge"), (None, "PokerTracker"), ("", "PokerTracker")])

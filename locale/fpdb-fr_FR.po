@@ -1160,8 +1160,16 @@ msgstr ""
 "Durée : {elapsed} s"
 
 #: fpdb_3_legacy/GuiBulkImport.py
-msgid "The import failed on the whole file; see the log."
-msgstr "L'import a échoué sur tout le fichier ; voir le journal."
+msgid "Some failures in this file are not listed as hands; see the log."
+msgstr "Certains échecs de ce fichier ne sont pas listés comme mains ; voir le journal."
+
+#: fpdb_3_legacy/parser_debugger_dialog.py
+msgid "Only what the last bulk import could not read."
+msgstr "Uniquement ce que le dernier import en masse n'a pas pu lire."
+
+#: fpdb_3_legacy/parser_debugger_dialog.py
+msgid "Show all hands to debug"
+msgstr "Afficher toutes les mains à déboguer"
 
 #: fpdb_3_legacy/GuiBulkImport.py
 msgid "whole file"

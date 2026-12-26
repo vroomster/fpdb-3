@@ -1221,7 +1221,15 @@ msgstr ""
 "Tempo: {elapsed} s"
 
 #: fpdb_3_legacy/GuiBulkImport.py
-msgid "The import failed on the whole file; see the log."
+msgid "Some failures in this file are not listed as hands; see the log."
+msgstr ""
+
+#: fpdb_3_legacy/parser_debugger_dialog.py
+msgid "Only what the last bulk import could not read."
+msgstr ""
+
+#: fpdb_3_legacy/parser_debugger_dialog.py
+msgid "Show all hands to debug"
 msgstr ""
 
 #: fpdb_3_legacy/GuiBulkImport.py
