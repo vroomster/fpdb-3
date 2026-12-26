@@ -294,3 +294,37 @@ def test_hud_launch_preserves_argument_boundaries(tmp_path, monkeypatch):
     assert command[-4] == str(Path(GuiAutoImport.__file__).parent / "HUD_main.pyw")
     # Windows invokes the interpreter explicitly before the script.
     assert len(command) == (5 if sys.platform == "win32" else 4)
+
+
+def test_import_only_starts_without_the_hud_and_can_be_turned_off_again(desktop):
+    window, _options, launch = desktop
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    assert not tab.importOnlyCheck.isChecked()
+
+    tab.importOnlyCheck.setChecked(True)
+    tab.startButton.setChecked(True)
+    launch.assert_not_called()
+    tab.importer.setCallHud.assert_called_with(False)
+    assert tab.doAutoImportBool
+    assert tab.importtimer.isActive()
+    assert not tab.importOnlyCheck.isEnabled()
+
+    tab.startButton.setChecked(False)
+    assert tab.importOnlyCheck.isEnabled()
+    window.settings["global_lock"].release.assert_called_once()
+
+    tab.importOnlyCheck.setChecked(False)
+    tab.startButton.setChecked(True)
+    launch.assert_called_once()
+    tab.importer.setCallHud.assert_called_with(True)
+
+
+def test_import_only_can_be_changed_after_a_start_that_failed(desktop):
+    window, _options, launch = desktop
+    launch.side_effect = OSError("no HUD")
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    tab.startButton.setChecked(True)
+    assert not tab.startButton.isChecked()
+    assert tab.importOnlyCheck.isEnabled()
