@@ -47,6 +47,7 @@ from fpdb_3_legacy import Configuration, Database, Importer, interlocks
 from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.localized_formats import format_number
 from fpdb_3_legacy.loggingFpdb import get_logger
+from fpdb_3_legacy.phh_import import is_phh_path
 from fpdb_3_legacy.RegressionFileComparator import compare_importer_sidecars, write_hand_sidecars
 
 #    fpdb/FreePokerTools modules
@@ -157,6 +158,7 @@ class GuiBulkImport(QWidget):
 
             self.load_button.setEnabled(False)
             self.load_button.setText(_("Importing..."))
+            self.review_button.setVisible(False)
             self.progress_bar.setVisible(True)
             self.progress_bar.setRange(0, 0)
 
@@ -225,6 +227,10 @@ class GuiBulkImport(QWidget):
         self.load_button.setEnabled(True)
         self.load_button.setText(_("Bulk Import"))
         self.progress_bar.setVisible(False)
+        # The Parser Debugger does not read PHH, and its hands have their own counts below.
+        to_review = errs + partial - (phh.partial + phh.malformed + phh.internal if phh is not None else 0)
+        self.review_button.setText(_("Review errors ({count})").format(count=format_number(to_review, 0)))
+        self.review_button.setVisible(to_review > 0)
 
         # Always give the user explicit feedback. Without this, a run that finds
         # no importable files (empty history folders, archives only, etc.) looks
@@ -254,9 +260,7 @@ class GuiBulkImport(QWidget):
                 ),
             )
         else:
-            QMessageBox.information(
-                self,
-                _("Bulk Import"),
+            self._show_summary(
                 _(
                     "Import complete.\n\n"
                     "Files processed: {files}\n"
@@ -276,11 +280,52 @@ class GuiBulkImport(QWidget):
                     elapsed=format_number(elapsed),
                 )
                 + (self._phh_lines(phh) if phh is not None else ""),
+                review=to_review > 0,
             )
 
         main_window = getattr(self, "main_window", None) or self.parent()
         if main_window is not None and hasattr(main_window, "refresh_after_import"):
             main_window.refresh_after_import(data_changed=stored > 0)
+
+    def _show_summary(self, text: str, *, review: bool) -> None:
+        """Show the completion message, with a way to the failed hands when there are some."""
+        if not review:
+            QMessageBox.information(self, _("Bulk Import"), text)
+            return
+        box = QMessageBox(QMessageBox.Icon.Warning, _("Bulk Import"), text, parent=self)
+        review_button = box.addButton(_("Review errors"), QMessageBox.ButtonRole.ActionRole)
+        box.setDefaultButton(box.addButton(QMessageBox.StandardButton.Close))
+        box.exec()
+        if box.clickedButton() is review_button:
+            self.review_errors()
+
+    def review_errors(self) -> None:
+        """Open the Parser Debugger on what the last import could not read.
+
+        The importer queues each hand a converter failed on, and the debugger
+        lists that queue. A file that failed before any hand was cut from it
+        leaves nothing there, so the first such file is opened instead.
+        """
+        from fpdb_3_legacy.failed_hand_debug import failed_hands
+
+        opener = getattr(self.main_window, "show_parser_debugger", None)
+        if opener is not None:
+            dialog = opener()
+        else:
+            from fpdb_3_legacy.parser_debugger_dialog import show_parser_debugger
+
+            # Kept so the modeless window is not garbage-collected while open.
+            dialog = self.parser_debugger = show_parser_debugger(self.config, self)
+
+        # The queue names a file by the path it was imported from, even when
+        # the file was moved afterwards.
+        imported = set(getattr(self.importer, "file_results", {}))
+        queued = any(entry.source in imported for entry in failed_hands.entries())
+        paths = [] if queued else [path for path in self._failed_import_paths() if not is_phh_path(str(path))]
+        if paths:
+            dialog.load_file(paths[0])
+        else:
+            dialog.show_failed_hands()
 
     @staticmethod
     def _phh_lines(phh) -> str:
@@ -327,9 +372,10 @@ class GuiBulkImport(QWidget):
         return self.main_layout
 
     def _failed_import_paths(self) -> list[Path]:
-        """Return paths for files with incomplete imports, including relocated files."""
+        """Return paths for files with incomplete imports, including relocated files; errors come first."""
         paths = []
-        for original, result in getattr(self.importer, "file_results", {}).items():
+        results = getattr(self.importer, "file_results", {}).items()
+        for original, result in sorted(results, key=lambda item: not getattr(item[1], "errors", 0)):
             errors = getattr(result, "errors", 0)
             incomplete = errors or getattr(result, "partial", 0) or getattr(result, "skipped", 0)
             if not incomplete:
@@ -430,6 +476,13 @@ class GuiBulkImport(QWidget):
         self.load_button.setIcon(QIcon(str(download_icon_path)) if download_icon_path.exists() else QIcon())
         self.load_button.clicked.connect(self.load_clicked)
         self.main_layout.addWidget(self.load_button)
+
+        # Shown after an import that left hands behind; stays until the next one.
+        self.review_button = QPushButton(_("Review errors"))
+        self.review_button.setToolTip(_("Open the hands this import could not read in the Parser Debugger"))
+        self.review_button.clicked.connect(self.review_errors)
+        self.review_button.setVisible(False)
+        self.main_layout.addWidget(self.review_button)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setTextVisible(False)
