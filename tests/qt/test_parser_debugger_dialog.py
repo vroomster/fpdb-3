@@ -328,3 +328,9 @@ def test_fixture_alias_conflict_warns_before_save_and_allows_retry(dialog, monke
     masked = target.read_text(encoding="utf-8")
     assert "Casey" not in masked
     assert "Dealt to Hero [" in masked
+
+
+def test_a_captured_hand_of_an_unlisted_site_goes_back_to_auto_detect(dialog) -> None:
+    dialog.site_combo.setCurrentIndex(1)
+    dialog.load_import_failure("hand", "No such site", "history.txt")
+    assert dialog.site_combo.currentData() is None

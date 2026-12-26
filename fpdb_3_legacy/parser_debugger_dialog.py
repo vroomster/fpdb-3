@@ -611,9 +611,8 @@ class ParserDebuggerDialog(QDialog):  # pylint: disable=too-many-instance-attrib
         self.input.setPlainText(text)
         self.loaded_path = None
         self.loaded_text = ""
-        site_index = self.site_combo.findData(site)
-        if site_index >= 0:
-            self.site_combo.setCurrentIndex(site_index)
+        # Auto-detect for a site not listed, never the one of the previous hand.
+        self.site_combo.setCurrentIndex(max(self.site_combo.findData(site), 0))
         self.status_label.setText(_("Captured from {source} · {site}").format(source=source, site=site))
 
     def show_failed_hands(self) -> None:

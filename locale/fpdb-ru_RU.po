@@ -1236,6 +1236,14 @@ msgstr ""
 "Время: {elapsed} с"
 
 #: fpdb_3_legacy/GuiBulkImport.py
+msgid "The import failed on the whole file; see the log."
+msgstr ""
+
+#: fpdb_3_legacy/GuiBulkImport.py
+msgid "whole file"
+msgstr ""
+
+#: fpdb_3_legacy/GuiBulkImport.py
 msgid "Review errors"
 msgstr ""
 

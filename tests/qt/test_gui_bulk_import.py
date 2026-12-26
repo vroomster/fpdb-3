@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -494,39 +495,122 @@ def test_partial_import_moved_to_imported_directory_remains_debuggable(bulk_impo
     assert widget._failed_import_paths() == [moved_history]
 
 
-class FakeDebugger:
-    def __init__(self):
-        self.shown = []
+@pytest.fixture
+def review(bulk_import_widget, monkeypatch, tmp_path):
+    """The import tab with a failed-hand queue of its own and an import to finish by hand."""
+    from fpdb_3_legacy import IdentifySite, failed_hand_debug
+    from fpdb_3_legacy.Importer import FileImportResult
 
-    def load_file(self, path):
-        self.shown.append(path)
-
-    def show_failed_hands(self):
-        self.shown.append("failed hands")
-
-
-def _finish_import(widget, *, partial=0, errors=0):
+    widget, _lock = bulk_import_widget
+    queue = failed_hand_debug.FailedHandRegistry(tmp_path / "queue.json")
+    monkeypatch.setattr(queue, "_schedule_persist_locked", lambda: None)
+    monkeypatch.setattr(failed_hand_debug, "failed_hands", queue)
+    monkeypatch.setattr(
+        IdentifySite,
+        "IdentifySite",
+        lambda config: SimpleNamespace(read_file=lambda path: (Path(path).read_text(encoding="utf-8"), "utf-8")),
+    )
+    monkeypatch.setattr(widget, "_show_summary", lambda text, *, review: None)
+    widget.importer.settings = {}
     widget.starttime = time.time()
-    widget.import_finished((1, (3, 0, partial, 0, errors, 0.1), []))
+
+    def fail_hand(name, text="hand"):
+        queue.add(
+            site="Site",
+            converter="Converter",
+            source=str(tmp_path / name),
+            mode="bulk",
+            hand_index=1,
+            failure_type="error",
+            message="",
+            raw_text=text,
+        )
+
+    def finish(**results):
+        """End an import whose files, by stem, gave these results; the files exist."""
+        widget.importer.file_results = {}
+        for stem, counts in results.items():
+            path = tmp_path / f"{stem}{counts.pop('suffix', '.txt')}"
+            path.write_text(f"file {stem}", encoding="utf-8")
+            widget.importer.file_results[str(path)] = FileImportResult("Site", **counts)
+        widget.import_finished((len(results), (0, 0, 0, 0, 0, 0.1), []))
+
+    def start():
+        widget._queued_before = widget._queued_hands()
+
+    debugger = SimpleNamespace(shown=[], show_failed_hands=lambda: debugger.shown.append("queue"))
+    widget.main_window = SimpleNamespace(show_parser_debugger=lambda: debugger, refresh_after_import=lambda **_k: None)
+    return SimpleNamespace(
+        widget=widget, queue=queue, fail_hand=fail_hand, start=start, finish=finish, debugger=debugger, tmp_path=tmp_path
+    )
 
 
 @pytest.mark.qt
-def test_review_errors_is_offered_only_after_an_import_that_left_hands_behind(bulk_import_widget, monkeypatch):
-    widget, _lock = bulk_import_widget
-    offered = []
-    monkeypatch.setattr(widget, "_show_summary", lambda text, *, review: offered.append(review))
-    assert widget.review_button.isHidden()
+def test_review_errors_is_offered_only_after_an_import_that_left_hands_behind(review):
+    button = review.widget.review_button
+    assert button.isHidden()
 
-    _finish_import(widget)
-    assert widget.review_button.isHidden()
+    review.finish(good={"stored": 3})
+    assert button.isHidden()
 
-    _finish_import(widget, errors=2, partial=1)
-    assert not widget.review_button.isHidden()
-    assert widget.review_button.text() == "Review errors (3)"
+    review.start()
+    review.fail_hand("mixed.txt")
+    review.finish(mixed={"errors": 2, "partial": 1})
+    assert not button.isHidden()
+    assert button.text() == "Review errors (3)"
 
-    _finish_import(widget)
-    assert widget.review_button.isHidden()
-    assert offered == [False, True, False]
+    review.start()
+    review.finish(good={"stored": 3})
+    assert button.isHidden()
+
+
+@pytest.mark.qt
+def test_review_counts_only_what_the_parser_debugger_can_read(review):
+    review.finish(
+        summary={"errors": 1, "is_summary_file": True},
+        phh={"errors": 1, "suffix": ".phh"},
+        filtered={"skipped": 5},
+    )
+    assert review.widget.review_button.isHidden()
+
+    review.widget.importer.storage_fault = OSError("disk")
+    review.finish(damaged={"errors": 1})
+    assert review.widget.review_button.isHidden()
+
+
+@pytest.mark.qt
+def test_review_lists_the_hands_and_the_whole_files_of_this_import(review):
+    """A hand queued for one file, or by an earlier import, hides no other failure."""
+    review.fail_hand("whole.txt", "failed last week")
+    review.fail_hand("again.txt", "fails every time")
+    review.start()
+    review.fail_hand("again.txt", "fails every time")
+    review.fail_hand("hand.txt", "failed today")
+    review.finish(again={"errors": 1}, hand={"errors": 1}, whole={"errors": 1})
+    assert review.widget.review_button.text() == "Review errors (3)"
+
+    review.widget.review_button.click()
+    review.widget.review_button.click()
+
+    texts = [(entry.raw_text, entry.attempts) for entry in review.queue.entries()]
+    assert texts == [("file whole", 1), ("failed today", 1), ("fails every time", 2), ("failed last week", 1)]
+    assert review.debugger.shown == ["queue", "queue"]
+
+
+@pytest.mark.qt
+def test_review_opens_a_file_too_large_for_the_queue(review, monkeypatch):
+    from fpdb_3_legacy import failed_hand_debug
+
+    monkeypatch.setattr(failed_hand_debug, "MAX_ENTRY_BYTES", 3)
+    review.finish(huge={"errors": 1})
+    shown = review.debugger.shown
+    review.debugger.clear_debugger = lambda: shown.append("cleared")
+    review.debugger.site_combo = SimpleNamespace(setCurrentIndex=lambda index: shown.append(index))
+    review.debugger.load_file = shown.append
+
+    review.widget.review_button.click()
+
+    assert shown == ["cleared", 0, review.tmp_path / "huge.txt", "queue"]
 
 
 @pytest.mark.qt
@@ -544,25 +628,3 @@ def test_completion_message_leads_to_the_review(bulk_import_widget, monkeypatch,
     monkeypatch.setattr(GuiBulkImport.QMessageBox, "exec", press)
     widget._show_summary("Errors: 1", review=True)
     assert len(calls) == reviews
-
-
-@pytest.mark.qt
-@pytest.mark.parametrize("queued", [True, False])
-def test_review_opens_the_queue_or_the_file_that_failed_whole(bulk_import_widget, monkeypatch, tmp_path, queued):
-    from fpdb_3_legacy import failed_hand_debug
-
-    widget, _lock = bulk_import_widget
-    history = tmp_path / "failed.txt"
-    history.write_text("hand history", encoding="utf-8")
-    widget.importer.file_results = {str(history): SimpleNamespace(errors=1, partial=0, skipped=0)}
-    # A hand left in the queue by another file must not hide this one.
-    source = str(history) if queued else str(tmp_path / "older.txt")
-    monkeypatch.setattr(
-        failed_hand_debug, "failed_hands", SimpleNamespace(entries=lambda: [SimpleNamespace(source=source)])
-    )
-    debugger = FakeDebugger()
-    widget.main_window = SimpleNamespace(show_parser_debugger=lambda: debugger)
-
-    widget.review_button.click()
-
-    assert debugger.shown == (["failed hands"] if queued else [history])

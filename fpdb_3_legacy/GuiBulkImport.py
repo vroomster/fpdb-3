@@ -159,6 +159,7 @@ class GuiBulkImport(QWidget):
             self.load_button.setEnabled(False)
             self.load_button.setText(_("Importing..."))
             self.review_button.setVisible(False)
+            self._queued_before = self._queued_hands()
             self.progress_bar.setVisible(True)
             self.progress_bar.setRange(0, 0)
 
@@ -227,8 +228,7 @@ class GuiBulkImport(QWidget):
         self.load_button.setEnabled(True)
         self.load_button.setText(_("Bulk Import"))
         self.progress_bar.setVisible(False)
-        # The Parser Debugger does not read PHH, and its hands have their own counts below.
-        to_review = errs + partial - (phh.partial + phh.malformed + phh.internal if phh is not None else 0)
+        to_review = self._find_failures()
         self.review_button.setText(_("Review errors ({count})").format(count=format_number(to_review, 0)))
         self.review_button.setVisible(to_review > 0)
 
@@ -299,15 +299,65 @@ class GuiBulkImport(QWidget):
         if box.clickedButton() is review_button:
             self.review_errors()
 
-    def review_errors(self) -> None:
-        """Open the Parser Debugger on what the last import could not read.
-
-        The importer queues each hand a converter failed on, and the debugger
-        lists that queue. A file that failed before any hand was cut from it
-        leaves nothing there, so the first such file is opened instead.
-        """
+    @staticmethod
+    def _queued_hands() -> dict[str, tuple[str, int]]:
+        """The failed-hand queue as it is now: each hand's file and how often it failed."""
         from fpdb_3_legacy.failed_hand_debug import failed_hands
 
+        return {entry.key: (entry.source, entry.attempts) for entry in failed_hands.entries()}
+
+    def _find_failures(self) -> int:
+        """Count the hands this import could not read, and note the files that failed whole.
+
+        Only what the Parser Debugger can read counts: not tournament
+        summaries, PHH files, or a file the database failed on.
+        """
+        before = self._queued_before
+        captured = {source for key, (source, tries) in self._queued_hands().items() if before.get(key) != (source, tries)}
+        storage_fault = isinstance(getattr(self.importer, "storage_fault", None), Exception)
+        self._whole_files = []
+        count = 0
+        for original, result in getattr(self.importer, "file_results", {}).items():
+            failed = result.errors + result.partial
+            if not failed or result.is_summary_file or is_phh_path(original):
+                continue
+            if original not in captured:
+                path = self._current_path(original, result)
+                if storage_fault or path is None:
+                    continue
+                self._whole_files.append((path, original, result.site))
+            count += failed
+        return count
+
+    def _queue_whole_files(self) -> Path | None:
+        """Put the files that failed before any hand was cut from them in the queue too.
+
+        Returns the first file the queue refused (it has a size limit), if any.
+        """
+        from fpdb_3_legacy.failed_hand_debug import failed_hands
+        from fpdb_3_legacy.IdentifySite import IdentifySite
+
+        refused = None
+        files, self._whole_files = self._whole_files, []
+        for path, original, site in files:
+            text, _encoding = IdentifySite(self.config).read_file(str(path))
+            entry = text and failed_hands.add(
+                site=site or "",
+                converter=_("whole file"),
+                source=original,
+                mode="bulk",
+                hand_index=1,
+                failure_type="error",
+                message=_("The import failed on the whole file; see the log."),
+                raw_text=text,
+            )
+            if not entry and refused is None:
+                refused = path
+        return refused
+
+    def review_errors(self) -> None:
+        """Open the Parser Debugger on the hands and files the last import could not read."""
+        refused = self._queue_whole_files()
         opener = getattr(self.main_window, "show_parser_debugger", None)
         if opener is not None:
             dialog = opener()
@@ -316,16 +366,12 @@ class GuiBulkImport(QWidget):
 
             # Kept so the modeless window is not garbage-collected while open.
             dialog = self.parser_debugger = show_parser_debugger(self.config, self)
-
-        # The queue names a file by the path it was imported from, even when
-        # the file was moved afterwards.
-        imported = set(getattr(self.importer, "file_results", {}))
-        queued = any(entry.source in imported for entry in failed_hands.entries())
-        paths = [] if queued else [path for path in self._failed_import_paths() if not is_phh_path(str(path))]
-        if paths:
-            dialog.load_file(paths[0])
-        else:
-            dialog.show_failed_hands()
+        if refused is not None:
+            dialog.clear_debugger()
+            dialog.site_combo.setCurrentIndex(0)
+            dialog.load_file(refused)
+        # Newest first, so this import's failures are at the top.
+        dialog.show_failed_hands()
 
     @staticmethod
     def _phh_lines(phh) -> str:
@@ -371,33 +417,35 @@ class GuiBulkImport(QWidget):
         """Return the main widget container."""
         return self.main_layout
 
+    def _current_path(self, original: str, result: Any) -> Path | None:
+        """Where an incompletely imported file is now: the importer may have relocated it."""
+        source = Path(original)
+        if source.is_file():
+            return source
+
+        # Partial/skipped imports are counted as incomplete for debugging,
+        # but the importer relocates them with successful files unless it
+        # recorded an actual error.
+        failed = bool(getattr(result, "errors", 0))
+        enabled_key, directory_key = (
+            ("movefailedfiles", "moveFailedFilesDir") if failed else ("moveimportedfiles", "moveImportedFilesDir")
+        )
+        directory = self.importer.settings.get(directory_key)
+        if self.importer.settings.get(enabled_key) and directory:
+            relocated = Path(directory) / source.name
+            if relocated.is_file():
+                return relocated
+        return None
+
     def _failed_import_paths(self) -> list[Path]:
-        """Return paths for files with incomplete imports, including relocated files; errors come first."""
+        """Return paths for files with incomplete imports, including relocated files."""
         paths = []
-        results = getattr(self.importer, "file_results", {}).items()
-        for original, result in sorted(results, key=lambda item: not getattr(item[1], "errors", 0)):
+        for original, result in getattr(self.importer, "file_results", {}).items():
             errors = getattr(result, "errors", 0)
             incomplete = errors or getattr(result, "partial", 0) or getattr(result, "skipped", 0)
-            if not incomplete:
-                continue
-
-            source = Path(original)
-            if source.is_file():
-                paths.append(source)
-                continue
-
-            # Partial/skipped imports are counted as incomplete for debugging,
-            # but the importer relocates them with successful files unless it
-            # recorded an actual error.
-            failed = bool(errors)
-            enabled_key, directory_key = (
-                ("movefailedfiles", "moveFailedFilesDir") if failed else ("moveimportedfiles", "moveImportedFilesDir")
-            )
-            directory = self.importer.settings.get(directory_key)
-            if self.importer.settings.get(enabled_key) and directory:
-                relocated = Path(directory) / source.name
-                if relocated.is_file():
-                    paths.append(relocated)
+            path = self._current_path(original, result) if incomplete else None
+            if path is not None:
+                paths.append(path)
         return paths
 
     def __init__(self, settings: Any, config: Any, sql: Any = None, parent: Any = None) -> None:
@@ -410,6 +458,10 @@ class GuiBulkImport(QWidget):
         self.config = config
 
         self.importer = Importer.Importer(self, self.settings, config, sql, self)
+        # The failed-hand queue when the import started, and the files that
+        # failed in it before any hand was cut from them.
+        self._queued_before: dict[str, tuple[str, int]] = {}
+        self._whole_files: list[tuple[Path, str, str | None]] = []
 
         self.main_layout = QVBoxLayout()
         self.setLayout(self.main_layout)
