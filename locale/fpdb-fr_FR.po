@@ -926,6 +926,14 @@ msgid "Start Auto Import"
 msgstr "Démarrage de l'Auto Import"
 
 #: fpdb_3_legacy/GuiAutoImport.py
+msgid "Import only (no HUD)"
+msgstr "Import seul (sans HUD)"
+
+#: fpdb_3_legacy/GuiAutoImport.py
+msgid "Import new hands without starting the HUD"
+msgstr "Importer les nouvelles mains sans démarrer le HUD"
+
+#: fpdb_3_legacy/GuiAutoImport.py
 msgid "Stop Auto Import"
 msgstr "Arrêter l'Auto Import"
 
@@ -1151,14 +1159,43 @@ msgstr ""
 "Erreurs : {errs}\n"
 "Durée : {elapsed} s"
 
+#: fpdb_3_legacy/GuiBulkImport.py
+msgid "Some failures in this file are not listed as hands; see the log."
+msgstr "Certains échecs de ce fichier ne sont pas listés comme mains ; voir le journal."
+
+#: fpdb_3_legacy/parser_debugger_dialog.py
+msgid "Only what the last bulk import could not read."
+msgstr "Uniquement ce que le dernier import en masse n'a pas pu lire."
+
+#: fpdb_3_legacy/parser_debugger_dialog.py
+msgid "Show all hands to debug"
+msgstr "Afficher toutes les mains à déboguer"
+
+#: fpdb_3_legacy/GuiBulkImport.py
+msgid "whole file"
+msgstr "fichier entier"
+
+#: fpdb_3_legacy/GuiBulkImport.py
+msgid "Review errors"
+msgstr "Examiner les erreurs"
+
 # --- Vague 2: bulk import panel ---
 #: fpdb_3_legacy/GuiBulkImport.py
 msgid "Importing..."
 msgstr "Importation en cours…"
 
 #: fpdb_3_legacy/GuiBulkImport.py
+#, python-brace-format
+msgid "Review errors ({count})"
+msgstr "Examiner les erreurs ({count})"
+
+#: fpdb_3_legacy/GuiBulkImport.py
 msgid "Move failed files to:"
 msgstr "Déplacer les fichiers en échec vers :"
+
+#: fpdb_3_legacy/GuiBulkImport.py
+msgid "Open the hands this import could not read in the Parser Debugger"
+msgstr "Ouvrir dans le débogueur de parser les mains que cet import n'a pas pu lire"
 
 #: fpdb_3_legacy/GuiBulkImport.py
 msgid "Move imported files to:"

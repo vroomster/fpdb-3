@@ -328,3 +328,72 @@ def test_fixture_alias_conflict_warns_before_save_and_allows_retry(dialog, monke
     masked = target.read_text(encoding="utf-8")
     assert "Casey" not in masked
     assert "Dealt to Hero [" in masked
+
+
+def test_a_captured_hand_of_an_unlisted_site_goes_back_to_auto_detect(dialog) -> None:
+    dialog.site_combo.setCurrentIndex(1)
+    dialog.load_import_failure("hand", "No such site", "history.txt")
+    assert dialog.site_combo.currentData() is None
+
+
+@pytest.fixture
+def failures(monkeypatch, tmp_path):
+    """The debugger's queue holding one older hand, and what an import left: a hand and a whole file."""
+    from fpdb_3_legacy import parser_debugger_dialog
+    from fpdb_3_legacy.failed_hand_debug import FailedHandRegistry, failed_hand
+
+    def hand(text, whole_file=None):
+        context = {"converter": "C", "mode": "bulk", "hand_index": 1, "failure_type": "error", "message": ""}
+        return failed_hand(site="PokerStars", source=text, raw_text=text, whole_file=whole_file, **context)
+
+    queue = FailedHandRegistry(tmp_path / "queue.json")
+    monkeypatch.setattr(queue, "_schedule_persist_locked", lambda: None)
+    monkeypatch.setattr(parser_debugger_dialog, "failed_hands", queue)
+    imported = [hand("today"), hand("whole", STARS)]
+    for queued in (hand("last week"), imported[0]):
+        queue.add_hand(queued)
+    return queue, imported
+
+
+def _sources(dialog) -> list[str]:
+    return [dialog.failed_hands_table.item(row, 1).text() for row in range(dialog.failed_hands_table.rowCount())]
+
+
+def test_an_import_s_failures_are_listed_alone_with_a_way_to_the_rest(failures, dialog) -> None:
+    _queue, imported = failures
+    dialog.show_failed_hands(imported)
+    dialog.refresh_failed_hands()  # as the timer does
+
+    assert _sources(dialog) == ["today", "whole"]
+    assert not dialog.import_failures_bar.isHidden()
+
+    dialog.all_failed_hands_button.click()
+    assert _sources(dialog) == ["today", "last week"]
+    assert dialog.import_failures_bar.isHidden()
+
+    dialog.show_failed_hands(imported)
+    dialog.failed_hands_button.click()
+    assert _sources(dialog) == ["today", "last week"]
+
+
+def test_a_whole_file_is_replayed_from_the_file(failures, dialog) -> None:
+    dialog.show_failed_hands(failures[1])
+    dialog.failed_hands_table.selectRow(1)
+
+    dialog.replay_failed_hand_button.click()
+
+    assert dialog.loaded_path == STARS
+    assert dialog.site_combo.currentData() == "PokerStars"
+    assert dialog.report.hands
+
+
+def test_clearing_an_import_s_failures_leaves_the_older_ones(failures, dialog) -> None:
+    queue, imported = failures
+    dialog.show_failed_hands(imported)
+    dialog.failed_hands_table.selectRow(1)
+    dialog.remove_failed_hand_button.click()
+    assert _sources(dialog) == ["today"]
+
+    dialog.clear_failed_hands_button.click()
+    assert _sources(dialog) == []
+    assert [entry.source for entry in queue.entries()] == ["last week"]

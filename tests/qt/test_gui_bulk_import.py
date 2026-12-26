@@ -492,3 +492,101 @@ def test_partial_import_moved_to_imported_directory_remains_debuggable(bulk_impo
     }
 
     assert widget._failed_import_paths() == [moved_history]
+
+
+@pytest.fixture
+def review(bulk_import_widget, monkeypatch, tmp_path):
+    """The import tab with an import to finish by hand and a stand-in for the debugger."""
+    from fpdb_3_legacy.failed_hand_debug import failed_hand
+    from fpdb_3_legacy.Importer import FileImportResult
+
+    widget, _lock = bulk_import_widget
+    monkeypatch.setattr(widget, "_show_summary", lambda text, *, review: None)
+    widget.importer.settings = {}
+
+    def hand(text):
+        context = {"converter": "C", "source": "s", "mode": "bulk", "hand_index": 1, "failure_type": "error"}
+        return failed_hand(site="Site", raw_text=text, message="", **context)
+
+    def finish(**results):
+        """End an import whose files, by stem, gave these results; the files exist."""
+        widget.starttime = time.time()
+        widget.importer.file_results = {}
+        for stem, counts in results.items():
+            path = tmp_path / f"{stem}{counts.pop('suffix', '.txt')}"
+            path.write_text(f"file {stem}", encoding="utf-8")
+            hands = [hand(text) for text in counts.pop("hands", ())]
+            widget.importer.file_results[str(path)] = FileImportResult("Site", failed_hands=hands, **counts)
+        widget.import_finished((len(results), (0, 0, 0, 0, 0, 0.1), []))
+
+    def listed():
+        """What the review opens: the text of each hand, the name of each whole file."""
+        shown = []
+        debugger = SimpleNamespace(show_failed_hands=shown.extend)
+        widget.main_window = SimpleNamespace(
+            show_parser_debugger=lambda: debugger, refresh_after_import=lambda **_k: None
+        )
+        widget.review_button.click()
+        return [entry.whole_file.name if entry.whole_file else entry.raw_text for entry in shown]
+
+    widget.main_window = SimpleNamespace(refresh_after_import=lambda **_k: None)
+    return SimpleNamespace(widget=widget, button=widget.review_button, finish=finish, listed=listed)
+
+
+@pytest.mark.qt
+def test_review_errors_is_offered_only_after_an_import_that_left_hands_behind(review):
+    assert review.button.isHidden()
+
+    review.finish(good={"stored": 3})
+    assert review.button.isHidden()
+
+    review.finish(mixed={"errors": 1, "partial": 1, "hands": ["a", "b"]})
+    assert not review.button.isHidden()
+    assert review.button.text() == "Review errors (2)"
+
+    review.finish(good={"stored": 3})
+    assert review.button.isHidden()
+
+
+@pytest.mark.qt
+def test_review_counts_only_what_the_parser_debugger_can_read(review):
+    review.finish(
+        summary={"errors": 1, "is_summary_file": True, "fatal": True},
+        phh={"errors": 1, "suffix": ".phh"},
+        filtered={"skipped": 5},
+        damaged={"errors": 1, "storage_fault": True},
+    )
+    assert review.button.isHidden()
+
+
+@pytest.mark.qt
+def test_review_lists_every_hand_and_the_files_they_do_not_account_for(review):
+    review.finish(
+        hands={"errors": 2, "hands": ["one", "two"]},
+        whole={"errors": 1, "fatal": True},
+        stopped={"errors": 1, "fatal": True, "hands": ["before the crash"]},
+        unlisted={"errors": 3, "hands": ["one"]},
+        damaged={"errors": 1, "storage_fault": True},
+    )
+
+    expected = ["one", "two", "whole.txt", "before the crash", "stopped.txt", "one", "unlisted.txt"]
+    assert review.button.text() == f"Review errors ({len(expected)})"
+    assert review.listed() == expected
+    assert review.listed() == expected
+
+
+@pytest.mark.qt
+@pytest.mark.parametrize(("pressed", "reviews"), [("Review errors", 1), ("Close", 0)])
+def test_completion_message_leads_to_the_review(bulk_import_widget, monkeypatch, pressed, reviews):
+    from fpdb_3_legacy import GuiBulkImport
+
+    widget, _lock = bulk_import_widget
+    calls = []
+    monkeypatch.setattr(widget, "review_errors", lambda: calls.append(True))
+
+    def press(box):
+        next(button for button in box.buttons() if button.text().replace("&", "") == pressed).click()
+
+    monkeypatch.setattr(GuiBulkImport.QMessageBox, "exec", press)
+    widget._show_summary("Errors: 1", review=True)
+    assert len(calls) == reviews

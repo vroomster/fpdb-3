@@ -758,6 +758,14 @@ msgid "Start Auto Import"
 msgstr ""
 
 #: fpdb_3_legacy/GuiAutoImport.py
+msgid "Import only (no HUD)"
+msgstr ""
+
+#: fpdb_3_legacy/GuiAutoImport.py
+msgid "Import new hands without starting the HUD"
+msgstr ""
+
+#: fpdb_3_legacy/GuiAutoImport.py
 #: fpdb_3_legacy/modern_hud_preferences/main_dialog.py
 msgid "Ready"
 msgstr ""
@@ -1038,6 +1046,11 @@ msgstr ""
 msgid "Importing..."
 msgstr ""
 
+#: fpdb_3_legacy/GuiBulkImport.py
+#, python-brace-format
+msgid "Review errors ({count})"
+msgstr ""
+
 #: fpdb_3_legacy/GuiBulkImport.py fpdb_3_legacy/ModernSitePreferences.py
 msgid "Folder access needed"
 msgstr ""
@@ -1062,6 +1075,26 @@ msgid ""
 "Skipped: {skipped}\n"
 "Errors: {errs}\n"
 "Time: {elapsed}s"
+msgstr ""
+
+#: fpdb_3_legacy/GuiBulkImport.py
+msgid "Some failures in this file are not listed as hands; see the log."
+msgstr ""
+
+#: fpdb_3_legacy/parser_debugger_dialog.py
+msgid "Only what the last bulk import could not read."
+msgstr ""
+
+#: fpdb_3_legacy/parser_debugger_dialog.py
+msgid "Show all hands to debug"
+msgstr ""
+
+#: fpdb_3_legacy/GuiBulkImport.py
+msgid "whole file"
+msgstr ""
+
+#: fpdb_3_legacy/GuiBulkImport.py
+msgid "Review errors"
 msgstr ""
 
 #: fpdb_3_legacy/GuiBulkImport.py
@@ -1103,6 +1136,10 @@ msgstr ""
 
 #: fpdb_3_legacy/GuiBulkImport.py
 msgid "Move failed files to:"
+msgstr ""
+
+#: fpdb_3_legacy/GuiBulkImport.py
+msgid "Open the hands this import could not read in the Parser Debugger"
 msgstr ""
 
 #: fpdb_3_legacy/GuiBulkImport.py

@@ -23,9 +23,9 @@ import shutil
 import sys
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import process_time, time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import zmq as _zmq
 from PySide6.QtCore import QCoreApplication, QTimer
@@ -47,6 +47,9 @@ from fpdb_3_legacy.phh_import import PHH_SITE_NAME, PHHImportResult, is_phh_path
 from fpdb_3_legacy.phh_import import import_file as import_phh_file
 from fpdb_3_legacy.storage_faults import FpdbStorageFaultError, is_storage_fault, preserve_database_files
 from fpdb_3_legacy.work_priority import BackgroundWorkCancelled, background_checkpoint, background_work
+
+if TYPE_CHECKING:
+    from fpdb_3_legacy.failed_hand_debug import FailedHand
 
 zmq: Any = _zmq
 
@@ -264,6 +267,16 @@ class FileImportResult:
     errors: int = 0
     summaries: int = 0  # tournament summaries stored: not hands, so not in ``stored``
     is_summary_file: bool = False
+    # What "Review errors" needs to know about the failures, beside their number.
+    failed_hands: list[FailedHand] = field(default_factory=list, compare=False, repr=False)
+    fatal: bool = field(default=False, compare=False)  # reading stopped on an exception, not on a hand
+    storage_fault: bool = field(default=False, compare=False)  # the database failed, not the file
+
+
+#: Text kept of one bulk import's failed hands, in characters, and their number.
+#: Past either, the file is reviewed whole instead of hand by hand.
+MAX_REVIEW_TEXT = 64 * 1024 * 1024
+MAX_REVIEW_HANDS = 5000
 
 
 def _site_name(fpdbfile: Any) -> str | None:
@@ -1207,6 +1220,7 @@ class Importer:
         totskipped = 0
         toterrors = 0
         self.file_results = {}
+        self._review_text = self._review_hands = 0
 
         # prepare progress popup window
         has_callbacks = all(
@@ -1248,6 +1262,7 @@ class Importer:
                 if prefetch is not None:
                     prefetch.before_import(f)
 
+                self._file_failures = file_failures = []
                 try:
                     with background_work("bulk-import-file"):
                         (stored, duplicates, partial, skipped, errors, ttime, detected) = self._import_despatch(
@@ -1267,9 +1282,12 @@ class Importer:
                             errors=errors,
                             summaries=stored,
                             is_summary_file=True,
+                            failed_hands=file_failures,
                         )
                         if self.filelist[f].ftype == "summary"
-                        else FileImportResult(room, stored, duplicates, partial, skipped, errors)
+                        else FileImportResult(
+                            room, stored, duplicates, partial, skipped, errors, failed_hands=file_failures
+                        )
                     )
                     totstored += stored
                     totdups += duplicates
@@ -1295,16 +1313,23 @@ class Importer:
                     log.info("Bulk import cancelled at a safe file boundary.")
                     break
                 except Exception as e:  # intentional broad catch: file import must isolate per-file failures.
-                    if is_storage_fault(e):
+                    storage_fault = is_storage_fault(e)
+                    self.file_results[f] = FileImportResult(
+                        _site_name(self.filelist[f]),
+                        errors=1,
+                        is_summary_file=getattr(self.filelist[f], "ftype", None) == "summary",
+                        failed_hands=file_failures,
+                        fatal=not storage_fault,
+                        storage_fault=storage_fault,
+                    )
+                    if storage_fault:
                         # Not this file's fault: leave it where it is, unread, and stop (#969).
                         self._restore_read_offset(f, offset_had, offset_before)
                         self._halt_on_storage_fault(e, f)
-                        self.file_results[f] = FileImportResult(_site_name(self.filelist[f]), errors=1)
                         toterrors += 1
                         break
                     self.database.rollback()
                     log.exception(f"A fatal error occurred while processing file: {f}. Error: {e}")
-                    self.file_results[f] = FileImportResult(_site_name(self.filelist[f]), errors=1)
                     toterrors += 1
                     self._relocate_processed_file(f, failed=True)
                     background_checkpoint("bulk-import-file")
@@ -1317,6 +1342,7 @@ class Importer:
                 # after offsets, duplicate handling and the transaction are settled.
                 background_checkpoint("bulk-import-file")
         finally:
+            self._file_failures = None
             if prefetch is not None:
                 prefetch.close()
 
@@ -1330,6 +1356,24 @@ class Importer:
         return totstored, totdups, totpartial, totskipped, toterrors
 
     # end def importFiles
+
+    #: Failed hands of the file a bulk import is reading; None when none is running.
+    _file_failures: list[FailedHand] | None = None
+    _review_text = 0
+    _review_hands = 0
+
+    def _keep_for_review(self, hand: FailedHand) -> None:
+        """Keep a failed hand with its file's result, whatever the debug queue drops or merges."""
+        size = len(hand.replay_text)
+        if (
+            self._file_failures is None
+            or self._review_hands >= MAX_REVIEW_HANDS
+            or self._review_text + size > MAX_REVIEW_TEXT
+        ):
+            return
+        self._review_hands += 1
+        self._review_text += size
+        self._file_failures.append(hand)
 
     def _start_equity_prefetch(self) -> import_prefetch.EquityPrefetch | None:
         """Start the workers that compute the files' all-in equities ahead of a bulk import (#443).
@@ -1780,15 +1824,17 @@ class Importer:
             def capture_failed_hand(**record: Any) -> None:
                 # Keep the failure queue (and its Qt dialog) out of the normal
                 # successful import path; the module loads only for an error.
-                from fpdb_3_legacy.failed_hand_debug import failed_hands
+                from fpdb_3_legacy.failed_hand_debug import failed_hand, failed_hands
 
-                failed_hands.add(
+                hand = failed_hand(
                     site=getattr(hhc, "sitename", None) or fpdb_site.name,
                     converter=type(hhc).__name__,
                     source=str(fpdbfile.path),
                     mode=self.mode or "unknown",
                     **record,
                 )
+                failed_hands.add_hand(hand)
+                self._keep_for_review(hand)
 
             hhc.failed_hand_callback = capture_failed_hand
             hhc.cooperative_checkpoint = lambda: background_checkpoint("import-hand", self._cancel_event_for_run())

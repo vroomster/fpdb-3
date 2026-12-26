@@ -62,7 +62,7 @@ from PySide6.QtWidgets import (
 )
 
 from fpdb_3_legacy import parser_debug
-from fpdb_3_legacy.failed_hand_debug import failed_hands
+from fpdb_3_legacy.failed_hand_debug import FailedHand, failed_hands
 from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.parser_debug import Diagnostic, HandResult, ParseDebugReport
 
@@ -306,8 +306,9 @@ class ParserDebuggerDialog(QDialog):  # pylint: disable=too-many-instance-attrib
         self.parser_label: QLabel
         self.detection_tree: QTreeWidget
         self.failed_hands_table: QTableWidget
-        self._failed_hand_keys: list[str] = []
-        self._failed_hands_signature: tuple[tuple[str, int], ...] | None = None
+        self._listed_failures: list[FailedHand] = []
+        self._import_failures: list[FailedHand] | None = None  # one import's, instead of the whole queue
+        self._failed_hands_signature: tuple[tuple[str, str, int], ...] | None = None
         self.setWindowTitle(_("Parser Debugger"))
         self.resize(1160, 780)
         self.setMinimumSize(900, 620)
@@ -408,6 +409,14 @@ class ParserDebuggerDialog(QDialog):  # pylint: disable=too-many-instance-attrib
         panel = QWidget(parent)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
+        self.import_failures_bar = QWidget(panel)
+        bar = QHBoxLayout(self.import_failures_bar)
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.addWidget(QLabel(_("Only what the last bulk import could not read."), self.import_failures_bar), 1)
+        self.all_failed_hands_button = QPushButton(_("Show all hands to debug"), self.import_failures_bar)
+        self.all_failed_hands_button.clicked.connect(lambda: self.show_failed_hands())
+        bar.addWidget(self.all_failed_hands_button)
+        layout.addWidget(self.import_failures_bar)
         self.failed_hands_table = QTableWidget(0, 7, panel)
         self.failed_hands_table.setHorizontalHeaderLabels(
             [
@@ -468,7 +477,7 @@ class ParserDebuggerDialog(QDialog):  # pylint: disable=too-many-instance-attrib
         header.addWidget(self.verdict_label, 1)
         self.failed_hands_button = QPushButton(_("Hands to debug ({count})").format(count=0), panel)
         self.failed_hands_button.setMaximumWidth(190)
-        self.failed_hands_button.clicked.connect(self.show_failed_hands)
+        self.failed_hands_button.clicked.connect(lambda: self.show_failed_hands())
         header.addWidget(self.failed_hands_button)
         header.addWidget(QLabel(_("Hand")))
         self.hand_combo = QComboBox(panel)
@@ -611,24 +620,29 @@ class ParserDebuggerDialog(QDialog):  # pylint: disable=too-many-instance-attrib
         self.input.setPlainText(text)
         self.loaded_path = None
         self.loaded_text = ""
-        site_index = self.site_combo.findData(site)
-        if site_index >= 0:
-            self.site_combo.setCurrentIndex(site_index)
+        self._select_site(site)
         self.status_label.setText(_("Captured from {source} · {site}").format(source=source, site=site))
 
-    def show_failed_hands(self) -> None:
-        """Focus the import-failure list embedded in the debugger."""
+    def _select_site(self, site: str) -> None:
+        """Auto-detect for a site not listed, never the one of the previous hand."""
+        self.site_combo.setCurrentIndex(max(self.site_combo.findData(site), 0))
+
+    def show_failed_hands(self, failures: list[FailedHand] | None = None) -> None:
+        """Focus the failure list: one import's ``failures``, or everything in the queue."""
+        self._import_failures = None if failures is None else list(failures)
         self.refresh_failed_hands()
         self.tabs.setCurrentWidget(self.failed_hands_panel)
 
     def refresh_failed_hands(self) -> None:
-        entries = failed_hands.entries()
-        self.failed_hands_button.setText(_("Hands to debug ({count})").format(count=len(entries)))
-        signature = tuple((entry.key, entry.attempts) for entry in entries)
+        queued = failed_hands.entries()
+        self.failed_hands_button.setText(_("Hands to debug ({count})").format(count=len(queued)))
+        self.import_failures_bar.setVisible(self._import_failures is not None)
+        entries = queued if self._import_failures is None else self._import_failures
+        self._listed_failures = list(entries)
+        signature = tuple((entry.key, entry.source, entry.attempts) for entry in entries)
         if signature == self._failed_hands_signature:
             return
         self._failed_hands_signature = signature
-        self._failed_hand_keys = [entry.key for entry in entries]
         self.failed_hands_table.setRowCount(len(entries))
         for row, entry in enumerate(entries):
             hand = entry.hand_identifier or str(entry.hand_index)
@@ -650,32 +664,44 @@ class ParserDebuggerDialog(QDialog):  # pylint: disable=too-many-instance-attrib
         self.remove_failed_hand_button.setEnabled(has_entries)
         self.clear_failed_hands_button.setEnabled(has_entries)
 
-    def _selected_failed_hand_key(self) -> str | None:
+    def _selected_failed_hand(self) -> FailedHand | None:
         rows = self.failed_hands_table.selectionModel().selectedRows()
-        if rows and rows[0].row() < len(self._failed_hand_keys):
-            return self._failed_hand_keys[rows[0].row()]
+        if rows and rows[0].row() < len(self._listed_failures):
+            return self._listed_failures[rows[0].row()]
         return None
 
     def replay_failed_hand(self) -> None:
-        key = self._selected_failed_hand_key()
-        if key is None:
-            return
-        entry = next((candidate for candidate in failed_hands.entries() if candidate.key == key), None)
+        entry = self._selected_failed_hand()
         if entry is None:
-            self.refresh_failed_hands()
             return
-        self.load_import_failure(entry.replay_text, entry.site, entry.source)
+        if entry.whole_file is not None:
+            self.clear_debugger()
+            self._select_site(entry.site)
+            self.load_file(entry.whole_file)
+        else:
+            self.load_import_failure(entry.replay_text, entry.site, entry.source)
         self.run()
 
+    def _drop_failed_hands(self, entries: list[FailedHand]) -> None:
+        """Take rows off the list shown, and their hands off the queue."""
+        for entry in entries:
+            failed_hands.remove(entry.key)
+        if self._import_failures is not None:
+            dropped = {id(entry) for entry in entries}
+            self._import_failures = [entry for entry in self._import_failures if id(entry) not in dropped]
+        self.refresh_failed_hands()
+
     def remove_failed_hand(self) -> None:
-        key = self._selected_failed_hand_key()
-        if key is not None:
-            failed_hands.remove(key)
-            self.refresh_failed_hands()
+        entry = self._selected_failed_hand()
+        if entry is not None:
+            self._drop_failed_hands([entry])
 
     def clear_failed_hands(self) -> None:
-        failed_hands.clear()
-        self.refresh_failed_hands()
+        if self._import_failures is None:
+            failed_hands.clear()
+            self.refresh_failed_hands()
+        else:
+            self._drop_failed_hands(self._import_failures)
 
     def run(self) -> None:
         text = self.input.toPlainText()
@@ -764,7 +790,9 @@ class ParserDebuggerDialog(QDialog):  # pylint: disable=too-many-instance-attrib
             QMessageBox.warning(
                 self,
                 _("Anonymization incomplete"),
-                _("Could not assign distinct aliases. Check the player names and Hero in the original hand, then try again."),
+                _(
+                    "Could not assign distinct aliases. Check the player names and Hero in the original hand, then try again."
+                ),
             )
             return
         if leftovers:

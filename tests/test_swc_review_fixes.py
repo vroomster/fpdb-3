@@ -2492,6 +2492,7 @@ def test_stopping_cancels_an_attach_that_has_not_injected_yet() -> None:
         statusLabel=SimpleNamespace(setText=lambda _t: None),
         pipe_to_hud=None,
         intervalEntry=SimpleNamespace(setEnabled=lambda _v: None),
+        importOnlyCheck=SimpleNamespace(setEnabled=lambda _v: None),
         startButton=SimpleNamespace(setEnabled=lambda _v: None),
         _on_swc_tap_attached=object(),
     )
@@ -2714,6 +2715,7 @@ def test_a_tailer_that_outlasts_the_stop_can_no_longer_import(monkeypatch) -> No
         statusLabel=SimpleNamespace(setText=lambda _t: None),
         pipe_to_hud=None,
         intervalEntry=SimpleNamespace(setEnabled=lambda _v: None),
+        importOnlyCheck=SimpleNamespace(setEnabled=lambda _v: None),
         startButton=SimpleNamespace(setEnabled=lambda _v: None),
         _on_swc_native_hand_imported=object(),
     )
