@@ -651,6 +651,10 @@ class GuiAutoImport(QWidget):
         self.startButton.stateChanged.connect(self.startClicked)
         controlsLayout.addWidget(self.startButton)
 
+        self.importOnlyCheck = QCheckBox(_("Import only (no HUD)"))
+        self.importOnlyCheck.setToolTip(_("Import new hands without starting the HUD"))
+        controlsLayout.addWidget(self.importOnlyCheck)
+
         # Add a progress indicator
         self.progressBar = QProgressBar()
         self.progressBar.setTextVisible(False)
@@ -973,6 +977,7 @@ class GuiAutoImport(QWidget):
                 log.debug(f"pipe_to_hud stdin: {self.pipe_to_hud.stdin}")
         self.pipe_to_hud = None
         self.intervalEntry.setEnabled(True)
+        self.importOnlyCheck.setEnabled(True)
         self.startButton.setEnabled(True)
 
     def _swc_capture_wanted(self) -> bool:
@@ -1519,6 +1524,7 @@ class GuiAutoImport(QWidget):
         with QSignalBlocker(self.startButton):
             self.startButton.setChecked(False)
         self.intervalEntry.setEnabled(True)
+        self.importOnlyCheck.setEnabled(True)
         self.progressBar.setVisible(False)
         self.statusLabel.setText(_("Ready"))
 
@@ -1534,7 +1540,12 @@ class GuiAutoImport(QWidget):
             # - Ideally we want to release the lock if the auto-import is killed by some
             # kind of exception - is this possible?
             if self.settings["global_lock"].acquire(wait=False, source="AutoImport"):
-                if self.pipe_to_hud is None:
+                import_only = self.importOnlyCheck.isChecked()
+                # Nothing listens for hand ids without a HUD.
+                self.importer.setCallHud(not import_only)
+                if import_only:
+                    log.info("Auto Import started without the HUD (import only)")
+                elif self.pipe_to_hud is None:
                     log.debug("start hud - pipe_to_hud is none:")
                     try:
                         self._launch_hud()
@@ -1558,6 +1569,7 @@ class GuiAutoImport(QWidget):
                     reset_fault()
                 self.doAutoImportBool = True
                 self.intervalEntry.setEnabled(False)
+                self.importOnlyCheck.setEnabled(False)
                 self.progressBar.setVisible(True)
                 self.statusLabel.setText(_("Auto Import Running..."))
 

@@ -492,3 +492,77 @@ def test_partial_import_moved_to_imported_directory_remains_debuggable(bulk_impo
     }
 
     assert widget._failed_import_paths() == [moved_history]
+
+
+class FakeDebugger:
+    def __init__(self):
+        self.shown = []
+
+    def load_file(self, path):
+        self.shown.append(path)
+
+    def show_failed_hands(self):
+        self.shown.append("failed hands")
+
+
+def _finish_import(widget, *, partial=0, errors=0):
+    widget.starttime = time.time()
+    widget.import_finished((1, (3, 0, partial, 0, errors, 0.1), []))
+
+
+@pytest.mark.qt
+def test_review_errors_is_offered_only_after_an_import_that_left_hands_behind(bulk_import_widget, monkeypatch):
+    widget, _lock = bulk_import_widget
+    offered = []
+    monkeypatch.setattr(widget, "_show_summary", lambda text, *, review: offered.append(review))
+    assert widget.review_button.isHidden()
+
+    _finish_import(widget)
+    assert widget.review_button.isHidden()
+
+    _finish_import(widget, errors=2, partial=1)
+    assert not widget.review_button.isHidden()
+    assert widget.review_button.text() == "Review errors (3)"
+
+    _finish_import(widget)
+    assert widget.review_button.isHidden()
+    assert offered == [False, True, False]
+
+
+@pytest.mark.qt
+@pytest.mark.parametrize(("pressed", "reviews"), [("Review errors", 1), ("Close", 0)])
+def test_completion_message_leads_to_the_review(bulk_import_widget, monkeypatch, pressed, reviews):
+    from fpdb_3_legacy import GuiBulkImport
+
+    widget, _lock = bulk_import_widget
+    calls = []
+    monkeypatch.setattr(widget, "review_errors", lambda: calls.append(True))
+
+    def press(box):
+        next(button for button in box.buttons() if button.text().replace("&", "") == pressed).click()
+
+    monkeypatch.setattr(GuiBulkImport.QMessageBox, "exec", press)
+    widget._show_summary("Errors: 1", review=True)
+    assert len(calls) == reviews
+
+
+@pytest.mark.qt
+@pytest.mark.parametrize("queued", [True, False])
+def test_review_opens_the_queue_or_the_file_that_failed_whole(bulk_import_widget, monkeypatch, tmp_path, queued):
+    from fpdb_3_legacy import failed_hand_debug
+
+    widget, _lock = bulk_import_widget
+    history = tmp_path / "failed.txt"
+    history.write_text("hand history", encoding="utf-8")
+    widget.importer.file_results = {str(history): SimpleNamespace(errors=1, partial=0, skipped=0)}
+    # A hand left in the queue by another file must not hide this one.
+    source = str(history) if queued else str(tmp_path / "older.txt")
+    monkeypatch.setattr(
+        failed_hand_debug, "failed_hands", SimpleNamespace(entries=lambda: [SimpleNamespace(source=source)])
+    )
+    debugger = FakeDebugger()
+    widget.main_window = SimpleNamespace(show_parser_debugger=lambda: debugger)
+
+    widget.review_button.click()
+
+    assert debugger.shown == (["failed hands"] if queued else [history])

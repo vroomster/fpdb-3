@@ -974,6 +974,14 @@ msgid "Start Auto Import"
 msgstr "Запустить автоимпорт"
 
 #: fpdb_3_legacy/GuiAutoImport.py
+msgid "Import only (no HUD)"
+msgstr ""
+
+#: fpdb_3_legacy/GuiAutoImport.py
+msgid "Import new hands without starting the HUD"
+msgstr ""
+
+#: fpdb_3_legacy/GuiAutoImport.py
 msgid "Stop Auto Import"
 msgstr "Автоимпорт"
 
@@ -1228,13 +1236,26 @@ msgstr ""
 "Время: {elapsed} с"
 
 #: fpdb_3_legacy/GuiBulkImport.py
+msgid "Review errors"
+msgstr ""
+
+#: fpdb_3_legacy/GuiBulkImport.py
 msgid "Importing..."
 msgstr "Импорт ..."
+
+#: fpdb_3_legacy/GuiBulkImport.py
+#, python-brace-format
+msgid "Review errors ({count})"
+msgstr ""
 
 #: fpdb_3_legacy/GuiBulkImport.py
 #, fuzzy
 msgid "Move failed files to:"
 msgstr "Перемещать неудачные файлы в:"
+
+#: fpdb_3_legacy/GuiBulkImport.py
+msgid "Open the hands this import could not read in the Parser Debugger"
+msgstr ""
 
 #: fpdb_3_legacy/GuiBulkImport.py
 #, fuzzy
