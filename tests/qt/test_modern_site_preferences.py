@@ -388,3 +388,22 @@ def test_cards_keep_alphabetical_order_when_hidden_ones_stay_in_the_layout(qtbot
     order = _card_order(dia)
     assert len(order) > len(hidden)
     assert order == sorted(order)
+
+
+@pytest.mark.qt
+@pytest.mark.parametrize("x", [2, 12, 25, 38, 47])
+def test_a_click_anywhere_on_the_switch_toggles_it(qtbot, x) -> None:
+    """The handle of a switch that is on is at the right, outside a plain check box's click area."""
+    from PySide6.QtCore import QPoint, Qt
+
+    from fpdb_3_legacy.ModernSitePreferences import ModernToggleSwitch
+
+    switch = ModernToggleSwitch()
+    qtbot.addWidget(switch)
+    switch.setChecked(True)
+    pos = QPoint(x, switch.height() // 2)
+
+    qtbot.mouseClick(switch, Qt.MouseButton.LeftButton, pos=pos)
+    assert not switch.isChecked()
+    qtbot.mouseClick(switch, Qt.MouseButton.LeftButton, pos=pos)
+    assert switch.isChecked()

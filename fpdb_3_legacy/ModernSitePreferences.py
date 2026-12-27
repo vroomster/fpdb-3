@@ -528,6 +528,15 @@ class ModernToggleSwitch(QCheckBox):
         self.setFixedSize(50, 25)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
+    def hitButton(self, pos) -> bool:
+        """Take a click anywhere on the switch.
+
+        QCheckBox only takes one on the style's own indicator, at the left. The
+        handle of a switch that is on sits at the right, so clicking it did
+        nothing and the site could not be turned off.
+        """
+        return self.rect().contains(pos)
+
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
