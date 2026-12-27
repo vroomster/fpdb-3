@@ -73,6 +73,8 @@ if __name__ == "__main__":
 log = get_logger("filter")
 
 # Constants for UI thresholds
+# What a room's settings hold until the player types a name there.
+_PLACEHOLDER_SCREEN_NAMES = frozenset({"YOUR SCREEN NAME HERE", "YOUR_SCREEN_NAME"})
 MIN_ITEMS_FOR_CONTROLS = 2  # Minimum number of items to show control buttons
 # Native clients can store ante/all-in hands without a standard seat position.
 # Keep these values selectable so those hands are not silently excluded.
@@ -1330,7 +1332,7 @@ class Filters(QWidget):
         """What the bar says about a load that produced no result; empty otherwise (#1087)."""
         status = self.controller.status
         if status is LoadStatus.FAILED:
-            return _("The last load failed.")
+            return self.controller.failure or _("The last load failed.")
         if status is LoadStatus.CANCELLED:
             return _("The last load was cancelled.")
         if self.missing_values:
@@ -2152,12 +2154,18 @@ class Filters(QWidget):
         self.heroList.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.heroList.setMinimumContentsLength(12)
 
+        # A room enabled without a name of one's own has no hands to show: it is offered only
+        # while no player is named at all, or a report would open on it instead of on a player.
+        unnamed: list[tuple[str, str]] = []
         for _count, site in enumerate(self.conf.get_supported_sites(), start=1):
             aliases = self.conf.get_hero_aliases(site)
             primary_name = aliases[0] if aliases else self.conf.supported_sites[site].screen_name
             self.leHeroes[site] = QLineEdit(primary_name)
 
             for alias in aliases:
+                if alias in _PLACEHOLDER_SCREEN_NAMES:
+                    unnamed.append((alias, site))
+                    continue
                 self.heroList.addItem(resolve_site_icon(site), f"{alias} on {site}", ("site_alias", site, alias))
         for name in self.phh_players:
             self.heroList.addItem(
@@ -2169,6 +2177,9 @@ class Filters(QWidget):
         if callable(getter):
             for name in getter():
                 self.heroList.addItem(f"[Profile] {name}", ("profile", name))
+        if not self.heroList.count():
+            for alias, site in unnamed:
+                self.heroList.addItem(resolve_site_icon(site), f"{alias} on {site}", ("site_alias", site, alias))
 
         vbox.addWidget(self.heroList)
         self.heroList.currentTextChanged.connect(self.update_filters_for_hero)

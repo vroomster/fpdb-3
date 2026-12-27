@@ -300,3 +300,25 @@ def test_the_flat_sheet_is_only_for_the_themes_made_for_it(monkeypatch) -> None:
     assert "navEntry" in plain and "navEntry" in flat
     assert "QTabWidget#screens::pane" in flat and "QTabWidget#screens::pane" not in plain
     assert flat.count(FPDB_THEME_END) == 1 and flat.rstrip().endswith(FPDB_THEME_END)
+
+
+def test_a_room_with_no_name_of_ones_own_is_not_offered_beside_a_named_player(qtbot) -> None:
+    """A report opens on a player who has hands, not on the first enabled room's placeholder."""
+    from PySide6.QtWidgets import QGroupBox
+
+    from fpdb_3_legacy.Filters import Filters
+
+    def offered(names: dict[str, list[str]]) -> list[str]:
+        filters = Filters.__new__(Filters)
+        QWidget.__init__(filters)
+        qtbot.addWidget(filters)
+        filters.conf = SimpleNamespace(get_supported_sites=lambda: list(names), get_hero_aliases=names.__getitem__)
+        filters.leHeroes, filters.phh_players, filters.cbGroups = {}, [], {}
+        frame = QGroupBox()
+        qtbot.addWidget(frame)
+        filters.fillPlayerFrame(frame, {})
+        return [filters.heroList.itemText(index) for index in range(filters.heroList.count())]
+
+    placeholder = "YOUR SCREEN NAME HERE"
+    assert offered({"PokerStars": [placeholder], "WinningPoker": ["Hero"]}) == ["Hero on WinningPoker"]
+    assert offered({"PokerStars": [placeholder]}) == [f"{placeholder} on PokerStars"]

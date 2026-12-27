@@ -240,15 +240,15 @@ class GuiRingPlayerStats(AutoLoadedTab, QSplitter):
         """Explique pourquoi l'onglet est vide (filtre incomplet, base vide, ...)."""
         # Before the popup: what is behind it must not be the previous selection's.
         self.clear_results()
-        pending, self._pending_request = self._pending_request, None
-        if pending is not None:
-            # No result came back: the chips must not describe the empty screen (#1087).
-            self.filters.mark_failed(pending)
-            self.filters.clear_applied()
         try:
             no_data_reason = gui_empty_state.NoDataReason(reason)
         except ValueError:
             no_data_reason = gui_empty_state.NoDataReason.NO_ROWS
+        pending, self._pending_request = self._pending_request, None
+        if pending is not None:
+            # No result came back: the chips must not describe the empty screen (#1087).
+            self.filters.mark_failed(pending, gui_empty_state.headline(no_data_reason, db=self.db))
+            self.filters.clear_applied()
         # The queries answer after an automatic load has returned: what it was is remembered.
         gui_empty_state.show_no_data(
             self, no_data_reason, context="Ring player stats", db=self.db, quiet=self._automatic
