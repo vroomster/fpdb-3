@@ -52,6 +52,7 @@ from fpdb_3_legacy.active_filter_bar import ActiveFilterBar
 from fpdb_3_legacy.filter_checkbox_mirror import CheckboxMirror
 from fpdb_3_legacy.filter_chips import Chip, period_chip, range_chip, selection_chip
 from fpdb_3_legacy.filter_density import metrics_for
+from fpdb_3_legacy.filter_fields import FilterFields
 from fpdb_3_legacy.filter_model import FilterState, PeriodValue, RangeValue, Scope, Selection, capabilities_from_display
 from fpdb_3_legacy.filter_model.controller import ApplyRequest, FilterController, LoadStatus
 from fpdb_3_legacy.filter_model.definitions import definition as criterion_definition
@@ -323,6 +324,11 @@ class Filters(QWidget):
     - Betting limits and currency selection
     """
 
+    #: Whether a report shows its filters as a row above its results, opening where they
+    #: stand (:mod:`filter_fields`), instead of as a sidebar. The main window turns it on;
+    #: a report built outside it keeps the sidebar.
+    in_a_row = False
+
     _sidebar_fit_pending = False  # a _fit_sidebar_now is queued (#946)
 
     appliedChanged = Signal()  # noqa: N815 - the population shown above the results is new (#951)
@@ -501,6 +507,8 @@ class Filters(QWidget):
         self._footer: QWidget | None = None
         self._button_frame: QWidget | None = None
         self._rows: list[LabeledRow] = []  # one criterion per row, in reading order (#1088)
+        self.criterion_rows: dict[str, QWidget] = {}  # the row of each everyday criterion, by its id
+        self._row_panel: tuple[QWidget, QWidget, QWidget] | None = None  # panel, its content, its footer
         self._more: CollapsibleGroup | None = None  # the criteria kept behind one toggle (#1088)
         self._more_open = False  # a rebuild keeps the reader's choice
         self._apply_density_metrics()
@@ -580,6 +588,13 @@ class Filters(QWidget):
             self._footer_layout.addWidget(frame)
         outer.addWidget(scroll, 1)
         outer.addWidget(footer)
+        if self.in_a_row:
+            # The panel opens from the row above the results. The splitter still gets the
+            # first pane its report counts on, one that takes no room.
+            self._row_panel = (container, content or self, footer)
+            pane = QWidget()
+            pane.hide()
+            return pane
         getter = getattr(self.conf, "get_table_layout", None)
         setter = getattr(self.conf, "set_table_layout", None)
         self.sidebar_collapse = SidebarCollapse(
@@ -630,24 +645,31 @@ class Filters(QWidget):
         self.phands: Any = None
         layout = cast("QBoxLayout", self.layout())  # __init__ gives the panel a vertical box
         self._rows = []
+        self.criterion_rows = {}
         self._more = None
 
         if self.display.get("Presets", False) and (presets := self.create_presets_frame()) is not None:
             layout.addWidget(self._labeled_row(_("Preset") + ":", presets, _("Named sets of filters")))
         if self.display.get("Heroes", False):
-            layout.addWidget(self.create_player_frame())
+            self.criterion_rows["hero"] = self.create_player_frame()
+            layout.addWidget(self.criterion_rows["hero"])
         if self.display.get("Sites", False):
-            layout.addWidget(self.create_sites_frame())
+            self.criterion_rows["sites"] = self.create_sites_frame()
+            layout.addWidget(self.criterion_rows["sites"])
         if self.display.get("Games", False):
-            layout.addWidget(self.create_games_frame())
+            self.criterion_rows["games"] = self.create_games_frame()
+            layout.addWidget(self.criterion_rows["games"])
         if self.display.get("TourneyBuyin", False):
-            layout.addWidget(self.create_tourney_buyin_frame())
+            self.criterion_rows["buyin"] = self.create_tourney_buyin_frame()
+            layout.addWidget(self.criterion_rows["buyin"])
         if self.display.get("Limits", False):
-            layout.addWidget(self.create_limits_frame())
+            self.criterion_rows["stakes"] = self.create_limits_frame()
+            layout.addWidget(self.criterion_rows["stakes"])
         if self.display.get("Currencies", False):
             layout.addWidget(self.create_currencies_frame())
         if self.display.get("Dates", False):
-            layout.addWidget(self.create_date_frame())
+            self.criterion_rows["period"] = self.create_date_frame()
+            layout.addWidget(self.criterion_rows["period"])
         # Everything below shapes the next load but is not needed to read a report, so it
         # waits behind one toggle (#1088): a criterion kept there still shows as a chip
         # above the results once it is applied.
@@ -1434,16 +1456,32 @@ class Filters(QWidget):
         for spin in getattr(self, "sbSeats", {}).values():
             spin.valueChanged.connect(look)
 
+    def load_button(self) -> QPushButton | None:
+        """The button that loads the report, once the report has said which one it is."""
+        return getattr(self, f"Button{self.apply_button}", None) if self.apply_button else None
+
+    def load_report(self) -> None:
+        """Load the report for the filters as they stand, as its button does."""
+        button = self.load_button()
+        if button is not None and button.isEnabled():
+            button.click()
+
     def create_active_bar(self, apply_button: int) -> ActiveFilterBar:
         """The chips bar for a report whose ``apply_button`` (1 or 2) loads it."""
         self.apply_button = apply_button
         self._name_actions()  # the report has said which button runs its query (#1088)
         chips_bar = ActiveFilterBar()
+        fields: FilterFields | None = None
+        if self._row_panel is not None:
+            fields = FilterFields(self, chips_bar, *self._row_panel, self.load_report)
+            chips_bar.set_fields(fields)
         refresh = QTimer(chips_bar)
         refresh.setSingleShot(True)
         refresh.setInterval(0)  # a cascade touches many boxes: look once, after it
 
         def show_pending() -> None:
+            if fields is not None:
+                fields.update_values()
             chips_bar.set_pending(self.has_pending_changes(), self.pending_criteria())
 
         refresh.timeout.connect(show_pending)
@@ -1451,6 +1489,8 @@ class Filters(QWidget):
         self._connect_pending()
 
         def show_applied() -> None:
+            if fields is not None:
+                fields.update_values()
             chips_bar.set_chips(self.applied_chips())
             chips_bar.set_status(self.status_text())
             chips_bar.set_pending(self.has_pending_changes(), self.pending_criteria())

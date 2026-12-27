@@ -52,7 +52,7 @@ from typing import Any
 
 import interlocks
 from loggingFpdb import get_logger, setup_logging
-from PySide6.QtCore import QCoreApplication, QDate, QPoint, Qt
+from PySide6.QtCore import QCoreApplication, QDate, QPoint, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QIcon
 from PySide6.QtWidgets import (
     QApplication,
@@ -66,6 +66,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMenuBar,
     QMessageBox,
     QPushButton,
@@ -102,11 +103,13 @@ from fpdb_3_legacy import __version__ as PACKAGE_VERSION
 from fpdb_3_legacy.ConfigInitializer import ensure_config_initialized
 from fpdb_3_legacy.ConfigurationManager import ConfigurationManager
 from fpdb_3_legacy.Exceptions import FpdbError
+from fpdb_3_legacy.Filters import Filters
 from fpdb_3_legacy.GuiConfigObserver import GuiConfigObserver
 from fpdb_3_legacy.hud_options_panel import HudOptionsDialog
 from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.L10n import set_locale_translation
 from fpdb_3_legacy.main_thread_gc import install_main_thread_gc
+from fpdb_3_legacy.nav_sidebar import NavSidebar, entry_for_tab
 from fpdb_3_legacy.ui_instrumentation import TabOpenProfiler, perf_level
 
 np = import_module("numpy")
@@ -274,8 +277,15 @@ class fpdb(QMainWindow):
         if new_page not in self.threads:
             self.threads.append(new_page)
 
+        # The bar above a report names the screen, as the tabs may not be on show.
+        entry = entry_for_tab(final_tab_name)
+        set_title = getattr(getattr(new_page, "active_filters", None), "set_title", None)
+        if entry is not None and callable(set_title):
+            set_title(_(entry.label))
+
         index = self.nb.addTab(new_page, final_tab_name)
         self.nb.setCurrentIndex(index)
+        self._update_navigation()
         # No timing line here: it duplicated the profiler's "add_tab" phase and
         # was logged at INFO, below the log file's floor.
 
@@ -1503,6 +1513,12 @@ class fpdb(QMainWindow):
     def reload_config(self) -> None:
         """Reloads the configuration with dynamic reload support."""
         if len(self.nb_tab_names) == 1:
+            reopen = entry_for_tab(self.nb_tab_names[0])
+            if reopen is not None:
+                # The first screen is a report, which holds the settings it was opened
+                # with: it is closed for the reload and opened again on the new ones.
+                self.close_tab(0)
+                QTimer.singleShot(0, self, lambda: self._show_screen(reopen))
             # Try dynamic reloading via ConfigurationManager
             config_manager = ConfigurationManager()
 
@@ -1610,6 +1626,64 @@ class fpdb(QMainWindow):
             title_bar.title.setText(WINDOW_TITLE)
             title_bar.title.setToolTip(BUILD.detail)
 
+    def _build_screens(self) -> QWidget:
+        """The navigation on the left and the open screens beside it."""
+        Filters.in_a_row = True  # a report's filters are fields above it, not a sidebar
+        self.nav_sidebar = NavSidebar()
+        self.nav_sidebar.entryRequested.connect(self._show_screen)
+        self.nav_sidebar.menuRequested.connect(self._show_all_menus)
+        body = QWidget()
+        row = QHBoxLayout(body)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.addWidget(self.nav_sidebar)
+        row.addWidget(self.nb, 1)
+        self._update_navigation()
+        return body
+
+    def _show_screen(self, entry) -> None:
+        """Show the screen of a navigation entry: the one already open, else a new one."""
+        for index, name in enumerate(self.nb_tab_names):
+            if entry_for_tab(name) is entry:
+                self.nb.setCurrentIndex(index)
+                return
+        getattr(self, entry.handler)(None)
+
+    def _open_first_screen(self) -> None:
+        """Open on the player's results; on the help page while there are none to show."""
+        try:
+            hands = self.db.getHandCount() if self.db is not None and self.db.is_connected() else 0
+        except Exception:  # noqa: BLE001 - a database without tables yet has no hands
+            log.debug("Could not count the hands for the first screen", exc_info=True)
+            hands = 0
+        if hands:
+            self.tab_ring_player_stats(None)
+        else:
+            self.tab_main_help(None, None)
+
+    def _show_all_menus(self) -> None:
+        """Open every menu from the navigation's button: they have no bar of their own."""
+        popup = QMenu(self)
+        popup.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        for action in self.menuBar().actions():
+            popup.addAction(action)
+        button = self.nav_sidebar.menu_button
+        popup.popup(button.mapToGlobal(QPoint(0, -popup.sizeHint().height())))
+
+    def _update_navigation(self) -> None:
+        """Mark the screen on show, and keep the tabs for what the navigation cannot reach.
+
+        One screen per entry needs no tabs: the navigation says which one is open. A second
+        copy of a screen, or one opened from another (a session's hands, a study), has no
+        entry of its own, so the tabs come back while one is open.
+        """
+        index = self.nb.currentIndex()
+        names = getattr(self, "nb_tab_names", [])
+        current = names[index] if 0 <= index < len(names) else ""
+        self.nav_sidebar.set_current(entry_for_tab(current))
+        listed = [entry_for_tab(name) for name in names]
+        self.nb.tabBar().setVisible(len(names) > 1 and (None in listed or len(set(listed)) < len(listed)))
+
     def _add_title_and_menu_bars(self) -> None:
         """Stack the replacement title bar and the menu bar on the central layout.
 
@@ -1679,6 +1753,11 @@ class fpdb(QMainWindow):
                 if item.handler == "show_logger_dev_tool":
                     self.logger_dev_tool_action = action
                 menu.addAction(action)
+                if item.shortcut and sys.platform != "darwin":
+                    # A menu bar that is not on show takes no keys: the window does.
+                    self.addAction(action)
+        if sys.platform != "darwin":  # there the menus are the system's, not the window's
+            mb.hide()
 
     def _build_themes_submenu(self, parent_menu, title) -> None:
         """Create the Themes submenu under ``parent_menu`` and fill it."""
@@ -1712,10 +1791,21 @@ class fpdb(QMainWindow):
                 "light_pink.xml",
                 "light_red.xml",
             ]
+        from fpdb_3_legacy.looks import LOOKS, look_name
+
+        # The three color sets made for this layout come first, by name; the themes it
+        # had before stay available under them.
+        for look in LOOKS:
+            if look.theme in themes:
+                action = QAction(look_name(look.theme), self)
+                action.triggered.connect(partial(self.change_theme, look.theme))
+                menu.addAction(action)
+        others = menu.addMenu(_t("Other themes"))
         for theme in themes:
-            action = QAction(theme, self)
-            action.triggered.connect(partial(self.change_theme, theme))
-            menu.addAction(action)
+            if look_name(theme) is None:
+                action = QAction(theme, self)
+                action.triggered.connect(partial(self.change_theme, theme))
+                others.addAction(action)
         menu.addSeparator()
         menu.addAction(
             self.makeAction(_t("Create Custom Theme..."), self.show_theme_creator, tip=_t("Create a new custom theme")),
@@ -2232,6 +2322,7 @@ class fpdb(QMainWindow):
 
     def _tab_activated(self, index: int) -> None:
         """Load a tab that becomes visible stale: never loaded yet (#943), or after an import."""
+        self._update_navigation()
         if index < 0:
             return
         tab = self.nb.widget(index)
@@ -2759,6 +2850,7 @@ class fpdb(QMainWindow):
         item = self.nb.widget(index)
         self.nb.removeTab(index)
         self.nb_tab_names.pop(index)
+        self._update_navigation()
 
         with contextlib.suppress(ValueError):
             self.threads.remove(item)
@@ -2842,14 +2934,14 @@ class fpdb(QMainWindow):
         self.nb.setTabsClosable(True)
         self.nb.tabCloseRequested.connect(self.close_tab)
         self.nb.currentChanged.connect(self._tab_activated)
-        self.central_layout.addWidget(self.nb)
+        self.nb.setObjectName("screens")
+        self.nb.setDocumentMode(True)
+        self.central_layout.addWidget(self._build_screens())
         self.setCentralWidget(self.central_widget)
 
         self.createMenuBar()
 
         self.nb_tab_names: list[str] = []
-
-        self.tab_main_help(None, None)
 
         if options.minimized:
             self.showMinimized()
@@ -2898,9 +2990,10 @@ class fpdb(QMainWindow):
         if options.autoimport:
             self.tab_auto_import(None)
 
-        # After the event loop starts, so the window is up before any first-run question.
-        from PySide6.QtCore import QTimer
+        if not self.nb_tab_names:
+            self._open_first_screen()
 
+        # After the event loop starts, so the window is up before any first-run question.
         QTimer.singleShot(0, self._startup_update_check)
         # The menu was built before the configuration was read.
         self._sync_auto_backup_action()
@@ -2931,6 +3024,7 @@ class CustomTitleBar(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("customTitleBar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setAutoFillBackground(True)
         self.main_window = parent
 
@@ -3074,6 +3168,10 @@ if __name__ == "__main__":
 
         # Apply theme using ThemeManager to handle both built-in and custom themes
         theme_manager._apply_theme_to_application(saved_theme)
+        if not options.hidden and not options.minimized:
+            from fpdb_3_legacy.looks import ask_for_look
+
+            ask_for_look(config, theme_manager)
         me = fpdb()
 
         # Register main window with theme manager for future theme changes
