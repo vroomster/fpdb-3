@@ -274,6 +274,9 @@ def _copied_columns(viewer, *names: str) -> dict[str, str]:
 @pytest.mark.parametrize("fixture", ["cash_viewer", "tourney_viewer"])
 def test_cards_copy_as_text_and_money_as_the_number(fixture, request) -> None:
     viewer = request.getfixturevalue(fixture)
+    if fixture == "cash_viewer":  # it opens on fewer columns
+        for name in ("Won", "Bet"):
+            viewer._set_column_visible(name, True)
 
     copied = _copied_columns(viewer, "Street0", "Street1-4", "Won", "Bet", "Total Pot")
 
@@ -347,7 +350,7 @@ def test_each_viewer_saves_its_layout_under_its_own_name(fixture, name, request,
 @pytest.mark.parametrize(
     ("fixture", "first"),
     [
-        ("cash_viewer", ["Date", "Stakes", "Pos", "Street0", "Net", "Flags", "Annotations", "Players"]),
+        ("cash_viewer", ["Date", "Stakes", "Pos", "Street0", "Street1-4", "Total Pot", "Net", "Flags"]),
         ("tourney_viewer", ["Stakes", "Pos", "Street0", "Net", "Game", "Players"]),
     ],
 )
@@ -427,18 +430,18 @@ def test_the_cash_layout_survives_a_new_page_and_a_restart(cash_viewer, qtbot) -
 
     header = cash_viewer.view.horizontalHeader()
     _user_moves(cash_viewer.view, cash_viewer.colnum["Net"], 0)
-    header.resizeSection(cash_viewer.colnum["Stakes"], 222)
+    header.resizeSection(cash_viewer.colnum["Pos"], 222)
     cash_viewer._columns.save()
 
     cash_viewer._fit_columns()  # what every page load does
-    assert header.sectionSize(cash_viewer.colnum["Stakes"]) == 222
+    assert header.sectionSize(cash_viewer.colnum["Pos"]) == 222
 
     with patch("fpdb_3_legacy.Database.Database", return_value=MagicMock()):
         restarted = GuiHandViewer(cash_viewer.config, MagicMock(), None)
     qtbot.addWidget(restarted)
     restarted_header = restarted.view.horizontalHeader()
     assert restarted_header.logicalIndex(0) == restarted.colnum["Net"]
-    assert restarted_header.sectionSize(restarted.colnum["Stakes"]) == 222
+    assert restarted_header.sectionSize(restarted.colnum["Pos"]) == 222
 
 
 # --------------------------------------------------------------------------- #

@@ -123,6 +123,7 @@ def _flags(widget: Any) -> list[str]:
 def test_selected_rows_meet_contrast_in_both_themes(viewer, qtbot, theme, selection_background) -> None:
     background = QColor(selection_background)
     assert viewer.reload_hands(viewer.hand_ids)
+    viewer._set_column_visible("Flags", True)
     view = viewer.view
     view.setItemDelegate(HandViewerSelectionDelegate(view, background))
     apply_hand_viewer_selection_style(view, background)
@@ -888,6 +889,7 @@ def test_open_viewer_selection_tracks_a_theme_change(viewer, qtbot) -> None:
         assert theme_manager.set_qt_material_theme("light_blue.xml", save=False, apply_to_ui=False)
         qtbot.addWidget(viewer)
         assert viewer.reload_hands(viewer.hand_ids)
+        viewer._set_column_visible("Flags", True)
         viewer.resize(1400, 820)
         viewer.show()
         QApplication.processEvents()

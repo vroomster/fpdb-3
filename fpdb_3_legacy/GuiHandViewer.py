@@ -83,7 +83,8 @@ from fpdb_3_legacy.hand_bookmark_filters import (
     REVIEW_ALL,
     build_bookmark_clauses,
 )
-from fpdb_3_legacy.hand_bookmarks import HandBookmarkRepository
+from fpdb_3_legacy.hand_bookmarks import REVIEW_UNREVIEWED, HandBookmarkRepository
+from fpdb_3_legacy.hand_preview import HandPreview
 from fpdb_3_legacy.hand_review_dialog import add_batch_review_action, add_review_action
 from fpdb_3_legacy.hand_review_filter import ReviewFilterDraft
 from fpdb_3_legacy.hand_share_dialog import add_share_actions
@@ -133,7 +134,11 @@ QUICK_FLAG_CONDITIONS = (
 
 #: What the table shows first until the user moves a column: the hand and its result fit
 #: next to the filters on half a 1920 px screen (#1378). The others follow in their order.
-DEFAULT_COLUMN_ORDER = ("Date", "Stakes", "Pos", "Street0", "Net")
+DEFAULT_COLUMN_ORDER = ("Date", "Stakes", "Pos", "Street0", "Street1-4", "Total Pot", "Net")
+
+#: The columns shown until the user picks others from the header's menu: enough to find a
+#: hand. The one selected is written out in full beside the list.
+DEFAULT_COLUMNS = ("Date", "Pos", "Street0", "Street1-4", "Total Pot", "Net", "Annotations")
 
 
 class StartingHandPickerDialog(QDialog):
@@ -305,7 +310,19 @@ class GuiHandViewer(QSplitter):
         self.view = QTableView()
         self.view.setItemDelegate(HandViewerSelectionDelegate(self.view))
         self.view.setSelectionBehavior(QTableView.SelectRows)
-        self.report_layout.set_results(self.view)  # the stretch goes to the hands, not the bar (#1084)
+        self.view.setShowGrid(False)
+        # The list, and the selected hand written out beside it.
+        self.preview = HandPreview(self.render_cards)
+        self.preview.replayRequested.connect(lambda: self.row_activated(self.view.currentIndex()))
+        self.preview.reviewRequested.connect(self._mark_shown_hand_to_review)
+        self.results = QSplitter(Qt.Orientation.Horizontal)
+        self.results.setObjectName("handsAndPreview")
+        self.results.addWidget(self.view)
+        self.results.addWidget(self.preview)
+        self.results.setStretchFactor(0, 1)
+        self.results.setStretchFactor(1, 0)
+        self.results.setCollapsible(0, False)
+        self.report_layout.set_results(self.results)  # the stretch goes to the hands, not the bar (#1084)
         self.model = QStandardItemModel(0, len(self.colnum), self.view)
         self.filterModel = QSortFilterProxyModel()
         self.filterModel.setSourceModel(self.model)
@@ -366,7 +383,7 @@ class GuiHandViewer(QSplitter):
         )
         self.page_size: int = page_size
         self.visible_columns = (
-            set(self.column_keys) if saved_columns is None else saved_columns.intersection(self.column_keys)
+            set(DEFAULT_COLUMNS) if saved_columns is None else saved_columns.intersection(self.column_keys)
         )
         # The rebuilt hands, bounded to a few pages (see hand_viewer_paging; #857,
         # after thecrawler1's fork, like the hand-number search below).
@@ -401,6 +418,9 @@ class GuiHandViewer(QSplitter):
         # the database values that sort reads, for the hands they were read for.
         self._sort_column: str | None = None
         self._sort_descending = False
+        # The hand a page opened on, until the user picks one: shown beside the list, but
+        # not a choice that a sort should follow or a tag should land on.
+        self._opened_on: int | None = None
         self._sort_keys: dict[int, SortKeys] | None = None
         self._sort_keys_ids: frozenset[Any] = frozenset()
 
@@ -502,6 +522,7 @@ class GuiHandViewer(QSplitter):
         selection = self.view.selectionModel()
         if selection is not None:
             selection.selectionChanged.connect(self._selection_changed)
+        self.view.pressed.connect(self._hand_picked)
         self._selection_changed()
 
     def _pager_row(self) -> QScrollArea:
@@ -630,7 +651,7 @@ class GuiHandViewer(QSplitter):
             if keys is None:
                 self._set_search_status(_("Sorting failed"))
                 return False
-            selected = self._selected_hand_id()
+            selected = self._selected_hand_id() if self._opened_on is None else None
             ordered = sorted_hand_ids(self.all_handids, keys, column, descending)
             page = ordered.index(selected) // self.page_size if selected in ordered else 0
             # The rows arrive in the new order: no sort of the page on top of it.
@@ -746,11 +767,15 @@ class GuiHandViewer(QSplitter):
 
     def refresh_if_stale(self) -> bool:
         """Refresh an invalidated result set, keeping the displayed page on abort."""
+        if not getattr(self, "_has_loaded_hand_query", True):
+            # Once the tab has painted, and unless another screen has sent its hands by then.
+            QTimer.singleShot(0, self, self._load_first_hands)
+            return True
         if not getattr(self, "_stale", False) or getattr(self, "_loading", False):
             return False
         selected_rows = self.view.selectionModel().selectedRows()
         selected = None
-        if selected_rows:
+        if selected_rows and getattr(self, "_opened_on", None) is None:
             selected = selected_rows[0].siblingAtColumn(self.colnum["HandId"]).data()
         uses_own_filters = not getattr(self, "_external_hand_selection", False)
         request = self.filters.mark_applied() if uses_own_filters else None
@@ -799,6 +824,17 @@ class GuiHandViewer(QSplitter):
             end_read_transaction = getattr(filters, "end_read_transaction", None)
             if callable(end_read_transaction):
                 end_read_transaction()
+
+    def _load_first_hands(self) -> None:
+        """Load the hands the first time the tab is shown, as the other reports do (#943)."""
+        if self._has_loaded_hand_query or self._loading or not self.isVisible():
+            return
+        # The hands just played first; a column the user sorts on afterwards is kept.
+        if self._sort_column is None:
+            self._sort_column, self._sort_descending = "Date", True
+            self.view.horizontalHeader().setSortIndicator(self.colnum["Date"], Qt.SortOrder.DescendingOrder)
+        with gui_empty_state.automatic_load(self):
+            self.loadHands(None)
 
     def _build_advanced_filters(self) -> QGroupBox:
         group = QGroupBox(_("Advanced review filters"))
@@ -1257,6 +1293,10 @@ class GuiHandViewer(QSplitter):
                 log.exception(f"Skipping hand {handid}: {e}")
         self._fit_columns()
         self._update_pager()
+        # A page opens on its first hand, unless its caller goes on to select another.
+        if getattr(self, "preview", None) is not None and self.filterModel.rowCount():
+            self._opened_on = int(self.filterModel.index(0, self.colnum["HandId"]).data())
+            self.view.selectRow(0)
         return True
 
     def _rebuild_hands(self, page_ids: list[Any], cache: HandCache) -> list[tuple[Any, Any]] | None:
@@ -1375,9 +1415,16 @@ class GuiHandViewer(QSplitter):
             index = self.filterModel.index(row, column)
             if str(index.data()) == wanted:
                 self.view.selectRow(row)
+                self._hand_picked()
                 self.view.scrollTo(index)
                 return True
         return False
+
+    def _hand_picked(self, *_args) -> None:
+        """The selection is the user's own from here on, even when it is the hand the page opened on."""
+        if getattr(self, "_opened_on", None) is not None:
+            self._opened_on = None
+            self._selection_changed()
 
     @staticmethod
     def _result_colors() -> dict[str, QColor]:
@@ -1528,6 +1575,7 @@ class GuiHandViewer(QSplitter):
                 item.setData(flat, Qt.ItemDataRole.UserRole + 1)
                 item.setData(" / ".join("".join(run) for run in board_runs), EXPORT_ROLE)
             elif name in amounts:
+                item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 try:
                     item.setData(float(amounts[name]), Qt.ItemDataRole.UserRole)
                 except (TypeError, ValueError):
@@ -1804,10 +1852,13 @@ class GuiHandViewer(QSplitter):
     def _tag_hands(self) -> list[int]:
         """The hands the tag control acts on: those a menu named, else the selection."""
         pending = getattr(self, "_pending_tag_hands", None)
-        return list(pending) if pending else self.selected_hand_ids()
+        return list(pending) if pending else self._annotation_selection()
 
     def _selection_changed(self, *_args) -> None:
         """Follow the selection: the tag control is live when handles, and says what they carry."""
+        if getattr(self, "_opened_on", None) is not None and self.selected_hand_ids() != [self._opened_on]:
+            self._opened_on = None
+        self._show_selected_hand()
         control = getattr(self, "row_tags", None)
         if control is None:
             return
@@ -1816,6 +1867,37 @@ class GuiHandViewer(QSplitter):
         # drops the selection behind the open list, would leave a list that ignores clicks.
         control.setEnabled(bool(self._tag_hands()))
         self._say_what_the_targets_carry()
+
+    def _show_selected_hand(self) -> None:
+        """Write out the current hand beside the list; nothing when no row is selected."""
+        preview = getattr(self, "preview", None)
+        if preview is None:
+            return
+        hand_id = self._selected_hand_id() if self.selected_hand_ids() else None
+        hand = self.hands.get(hand_id) if hand_id is not None else None
+        if hand is None:
+            preview.clear()
+            return
+        try:
+            hero = hand.hero or self.filters.get_hero_for_site(hand.sitename, hand)
+            if not hero:
+                preview.clear()
+                return
+            preview.show_hand(
+                hand, hero, self._format_position, to_review=self._review_status_of(hand_id) == REVIEW_UNREVIEWED
+            )
+        except Exception:  # noqa: BLE001 - a hand that cannot be written out must not break the list
+            log.exception("Could not show hand %s beside the list", hand_id)
+            preview.clear()
+
+    def _mark_shown_hand_to_review(self) -> None:
+        """Put the hand on the list to review: a favorite is on it until marked reviewed."""
+        hand_id = self._selected_hand_id()
+        if hand_id is None:
+            return
+        listed = hand_id in self._bookmarked
+        if self.set_hand_review(hand_id, REVIEW_UNREVIEWED) if listed else self.toggle_favorite(hand_id):
+            self.preview.set_to_review(self._review_status_of(hand_id) == REVIEW_UNREVIEWED)
 
     def _say_what_the_targets_carry(self) -> None:
         """Mark the tags every target carries, from the metadata the column holds.
@@ -1970,12 +2052,11 @@ class GuiHandViewer(QSplitter):
     # -- the shared annotation actions (#976) ------------------------------
     def _annotation_targets(self) -> list[int]:
         """The hands the row picker acts on: those a menu named, else the selection."""
-        pending = getattr(self, "_pending_tag_hands", None)
-        return list(pending) if pending else self.selected_hand_ids()
+        return self._tag_hands()
 
     def _annotation_selection(self) -> list[int]:
         """The hands an explicit selection names, in the order they are shown."""
-        return self.selected_hand_ids()
+        return self.selected_hand_ids() if getattr(self, "_opened_on", None) is None else []
 
     def _annotation_refreshed(self, hands: list[int]) -> None:
         """Re-read and repaint the rows an annotation edit touched."""

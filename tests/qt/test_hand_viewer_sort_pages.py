@@ -169,3 +169,15 @@ def test_a_refresh_after_an_import_keeps_the_sort(viewer, monkeypatch) -> None:
 
     assert len(viewer.sort_reads) == reads + 1  # the values are read again
     assert _shown(viewer) == sorted(imported, key=_net, reverse=True)[:100]
+
+
+def test_a_sort_does_not_follow_the_hand_a_page_opened_on(viewer) -> None:
+    """The first row is only shown beside the list: a sort starts from the top, and no tag lands on it."""
+    assert viewer.selected_hand_ids() == IDS[:1]
+    assert viewer._annotation_selection() == []
+
+    viewer.sort_hands("Net", descending=True)
+    assert viewer.page == 0
+
+    viewer.view.pressed.emit(viewer.view.currentIndex())
+    assert viewer._annotation_selection() == _shown(viewer)[:1]
