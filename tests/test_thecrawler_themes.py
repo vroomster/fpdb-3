@@ -23,6 +23,8 @@ from fpdb_3_legacy.ThemeManager import BUNDLED_THEMES_DIR, THEME_COLOR_ROLES, Th
 pytestmark = pytest.mark.usefixtures("collected_widgets")
 
 THECRAWLER = ("thecrawler_dark.xml", "thecrawler_light.xml")
+#: The Graphite layout's color sets, which set roles of their own too (test_graphite_layout).
+GRAPHITE = ("graphite.xml", "graphite_felt.xml", "graphite_ledger.xml")
 
 #: The issue's dark palette, from the fork's COLOR_SYSTEM.md.
 DARK_ROLES = {
@@ -185,7 +187,7 @@ def _stock_and_shipped() -> list[str]:
 
     spec = importlib.util.find_spec("qt_material")
     stock = sorted(path.name for path in (Path(spec.origin).parent / "themes").glob("*.xml")) if spec else []
-    shipped = sorted(path.name for path in BUNDLED_THEMES_DIR.glob("*.xml") if path.name not in THECRAWLER)
+    shipped = sorted(path.name for path in BUNDLED_THEMES_DIR.glob("*.xml") if path.name not in THECRAWLER + GRAPHITE)
     return stock + shipped
 
 

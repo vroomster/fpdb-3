@@ -1677,6 +1677,8 @@ class fpdb(QMainWindow):
         copy of a screen, or one opened from another (a session's hands, a study), has no
         entry of its own, so the tabs come back while one is open.
         """
+        if getattr(self, "nav_sidebar", None) is None:
+            return
         index = self.nb.currentIndex()
         names = getattr(self, "nb_tab_names", [])
         current = names[index] if 0 <= index < len(names) else ""

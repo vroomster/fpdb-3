@@ -190,7 +190,8 @@ class PositionalChartWidget(pg.PlotWidget):
         grid_color = c.get("grid", "#4a5568")
 
         self.setBackground(bg_color)
-        self.setTitle(f"<span style='color:{text_color}; font-size:10pt; font-weight:bold;'>{_('VPIP and PFR by position')}</span>")
+        title = _("VPIP and PFR by position")
+        self.setTitle(f"<span style='color:{text_color}; font-size:10pt; font-weight:bold;'>{title}</span>")
         self.setLabel("left", "%", **{"color": text_color, "font-size": "8pt"})
         axis_pen = pg.mkPen(color=grid_color, width=1)
         self.getAxis("left").setPen(axis_pen)
