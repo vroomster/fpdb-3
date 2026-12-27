@@ -143,6 +143,7 @@ def test_every_result_callback_asks_before_it_acts() -> None:
     assert set(callbacks) == {
         "_on_summary_query_finished",
         "_on_profit_query_finished",
+        "_on_sessions_query_finished",
         "_on_hands_query_finished",
         "_on_positions_query_finished",
     }

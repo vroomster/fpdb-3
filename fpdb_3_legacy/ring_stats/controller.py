@@ -22,6 +22,7 @@ from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.loggingFpdb import get_logger
 from fpdb_3_legacy.ring_stats.base import DbWorker
 from fpdb_3_legacy.ring_stats.money import add_by_currency, single_currency
+from fpdb_3_legacy.session_analytics import build_sessions
 
 log = get_logger("ring_stats_controller")
 
@@ -192,6 +193,28 @@ onlinehelp = {
 }
 
 
+class _WeightedMean:
+    """The mean of one column over the report's rows, by the hands each row speaks for."""
+
+    def __init__(self, colnames: list, name: str, share: str | None = None) -> None:
+        self._index = colnames.index(name) if name in colnames else -1
+        self._share = colnames.index(share) if share is not None and share in colnames else -1
+        self._total = 0.0
+        self._weight = 0.0
+
+    def add(self, row: Any, hands: int) -> None:
+        if self._index == -1 or row[self._index] is None or row[self._index] == -999:
+            return  # no chance to do it in this row, which is not a rate of zero
+        weight = float(hands)
+        if self._share != -1:
+            weight *= float(row[self._share] or 0.0) / 100.0
+        self._total += float(row[self._index]) * weight
+        self._weight += weight
+
+    def value(self) -> float | None:
+        return self._total / self._weight if self._weight else None
+
+
 class RingStatsController(QObject):
     """Contrôleur centralisant l'accès aux données et leur formatage."""
 
@@ -200,6 +223,7 @@ class RingStatsController(QObject):
     hand_model_ready = Signal(QStandardItemModel)
     dashboard_data_ready = Signal(dict, object)
     position_data_ready = Signal(dict)
+    sessions_ready = Signal(list)  # SessionMetrics, oldest first
     # This refresh queries no hand report: the one on screen is another selection's.
     hands_skipped = Signal()
     # Carries a NoDataReason value so the view can explain *why* it is empty.
@@ -354,6 +378,10 @@ class RingStatsController(QObject):
         log.warning(f"[PERF] controller sql_profit generation: {t4-t3:.3f}s. Total queries dispatch: {t4-t0:.3f}s")
         self._run_query("profit", sql_profit, self._on_profit_query_finished)
 
+        # 6. The sessions these hands make, for the dashboard's list of the latest ones
+        sql_sessions = self._get_refined_sql_sessions(playerids, limits, seats, dates, games, currencies, filter_widget)
+        self._run_query("sessions", sql_sessions, self._on_sessions_query_finished)
+
         # The player and site lookups above ran on the tab's own connection, and
         # a read opens a transaction like anything else. The workers use their
         # own pooled connections, so ending this one now leaves nothing of this
@@ -451,6 +479,12 @@ class RingStatsController(QObject):
             self._last_profit_data = ([], [], [], [], [])
 
         self._check_and_emit_dashboard()
+
+    def _on_sessions_query_finished(self, name: str, result: list, colnames: list) -> None:
+        """Group the hands into sessions, as the Session Stats screen does."""
+        if not self.is_current_result():
+            return
+        self.sessions_ready.emit(build_sessions(list(result)))
 
     def _check_and_emit_dashboard(self) -> None:
         if self._last_summary_stats is None or self._last_profit_data is None:
@@ -552,6 +586,7 @@ class RingStatsController(QObject):
 
         vpip_idx, pfr_idx, net_idx = column("vpip"), column("pfr"), column("net")
         currency_idx, pos_idx, hands_idx = column("currency"), column("plposition"), column("n")
+        bb100_idx = column("bbper100")
         if pos_idx == -1:
             return {}
 
@@ -565,8 +600,9 @@ class RingStatsController(QObject):
             # mais uniformiser les blinds et le bouton.
             pos_label = {"S": "SB", "B": "BB", "9": "BB", "8": "BB", "0": "Btn"}.get(db_pos, db_pos)
             hands = int(row[hands_idx]) if hands_idx != -1 and row[hands_idx] is not None else 1
-            entry = totals.setdefault(pos_label, {"n": 0, "vpip_sum": 0.0, "pfr_sum": 0.0, "net_by_currency": {}})
+            entry = totals.setdefault(pos_label, {"n": 0, "vpip_sum": 0.0, "pfr_sum": 0.0, "net_by_currency": {}, "bb100_sum": 0.0})
             entry["n"] += hands
+            entry["bb100_sum"] += percent(row, bb100_idx) * hands
             entry["vpip_sum"] += percent(row, vpip_idx) * hands
             entry["pfr_sum"] += percent(row, pfr_idx) * hands
             if net_idx != -1:
@@ -581,6 +617,7 @@ class RingStatsController(QObject):
                 "n": hands,
                 "vpip": entry["vpip_sum"] / hands if hands else 0.0,
                 "pfr": entry["pfr_sum"] / hands if hands else 0.0,
+                "bb100": entry["bb100_sum"] / hands if hands and bb100_idx != -1 else None,
                 # A single total only where it means something: one currency.
                 "net": by_currency[currency] if currency is not None else None,
                 "currency": currency or "",
@@ -681,12 +718,22 @@ class RingStatsController(QObject):
         weighted_pfr = 0.0
         weighted_pf3 = 0.0
         weighted_agg = 0.0
+        # Rates on fewer chances than hands are weighted by the hands that gave them:
+        # a showdown rate counts the hands that saw a flop, a won one those shown down.
+        further = {
+            "bb100": _WeightedMean(colnames, "bbper100"),
+            "cbet": _WeightedMean(colnames, "conbet"),
+            "wtsd": _WeightedMean(colnames, "wtsdwsf", share="saw_f"),
+            "wmsd": _WeightedMean(colnames, "wmsd", share="sawsd"),
+        }
 
         for row in result:
             h = int(row[hands_idx]) if hands_idx != -1 and row[hands_idx] is not None else 0
             if h <= 0:
                 continue
             total_hands += h
+            for mean in further.values():
+                mean.add(row, h)
             if net_idx != -1:
                 add_by_currency(net_by_currency, row[currency_idx] if currency_idx != -1 else None, row[net_idx])
 
@@ -709,6 +756,7 @@ class RingStatsController(QObject):
             "pf3": (weighted_pf3 / total_hands) if total_hands > 0 else 0.0,
             "aggfac": (weighted_agg / total_hands) if total_hands > 0 else 0.0,
             "currency": currency or "",
+            **{name: mean.value() for name, mean in further.items()},
         }
 
     def _get_refined_sql(self, query: str, holecards: bool, filter_widget, playerids, sitenos, limits, seats, groups, dates, games, currencies, num_hands, force_position: bool = False) -> str:
@@ -849,3 +897,23 @@ class RingStatsController(QObject):
         tmp = tmp.replace("<currency_test>", currencytest + self._detail_sql)
         tmp = tmp.replace(",)", ")")
         return tmp
+
+    def _get_refined_sql_sessions(self, playerids, limits, seats, dates, games, currencies, filter_widget) -> str:
+        """The hands of the report in the order they were played, for cutting into sessions."""
+
+        def listed(values) -> str:
+            return "(" + ", ".join(repr(value) for value in values) + ")"
+
+        replacements = {
+            "<player_test>": listed([int(player) for player in playerids]),
+            "<datestest>": f" BETWEEN '{dates[0]}' AND '{dates[1]}'",
+            "<limit_test>": filter_widget.get_limits_where_clause(limits),
+            "<game_test>": f"AND gt.category in {listed(games)}" if games else "AND gt.category IS NULL",
+            "<seats_test>": f"AND h.seats BETWEEN {seats['from']} AND {seats['to']}" if seats else "",
+            "<currency_test>": (f"AND gt.currency in {listed(currencies)}" if currencies else "AND 1=0") + self._detail_sql,
+            "<ampersand_s>": "%s",
+        }
+        query = self.sql.query["sessionStats"]
+        for mark, value in replacements.items():
+            query = query.replace(mark, value)
+        return query

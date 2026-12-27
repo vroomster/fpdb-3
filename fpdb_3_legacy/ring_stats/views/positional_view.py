@@ -13,6 +13,7 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QSplitter, QVBoxLayout, QWidget
 
+from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.localized_formats import format_number
 from fpdb_3_legacy.ring_stats.money import format_by_currency, net_totals, tone
 from fpdb_3_legacy.ring_stats.styles import get_theme_palette
@@ -189,7 +190,7 @@ class PositionalChartWidget(pg.PlotWidget):
         grid_color = c.get("grid", "#4a5568")
 
         self.setBackground(bg_color)
-        self.setTitle(f"<span style='color:{text_color}; font-size:10pt; font-weight:bold;'>VPIP & PFR par Position</span>")
+        self.setTitle(f"<span style='color:{text_color}; font-size:10pt; font-weight:bold;'>{_('VPIP and PFR by position')}</span>")
         self.setLabel("left", "%", **{"color": text_color, "font-size": "8pt"})
         axis_pen = pg.mkPen(color=grid_color, width=1)
         self.getAxis("left").setPen(axis_pen)
@@ -236,6 +237,7 @@ class PositionalTab(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self.seat_stats: dict[str, dict] = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
 
@@ -253,6 +255,7 @@ class PositionalTab(QWidget):
 
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 2)
+        splitter.setSizes([420, 280])
 
     def detect_table_size(self, position_stats: dict[str, dict]) -> int:
         """Détecte la taille de la table à partir des clés de position présentes dans les données."""
@@ -327,6 +330,8 @@ class PositionalTab(QWidget):
         # 1. Détecter la taille et mapper les positions
         table_size = self.detect_table_size(position_stats)
         mapped_stats = self.map_positions_to_layout(position_stats, table_size)
+
+        self.seat_stats = mapped_stats  # the seats by the names shown, for the dashboard's list
 
         # 2. Mettre à jour le widget de table
         self.poker_table.set_mapped_position_data(mapped_stats, table_size)

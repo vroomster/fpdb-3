@@ -44,6 +44,7 @@ from fpdb_3_legacy.ring_stats.views.positional_view import PositionalTab
 from fpdb_3_legacy.ring_stats.views.starting_hands_view import StartingHandsTab
 from fpdb_3_legacy.ring_stats.views.table_view import StatsTableView
 from fpdb_3_legacy.stake_keys import parse_stake_keys
+from fpdb_3_legacy.tab_auto_load import AutoLoadedTab, TabAutoLoad
 
 log = get_logger("ring_stats_main")
 
@@ -77,7 +78,7 @@ def _sum_hand_rows(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return stats
 
 
-class GuiRingPlayerStats(QSplitter):
+class GuiRingPlayerStats(AutoLoadedTab, QSplitter):
     """Widget principal de statistiques Cash Game (Ring Player Stats) modernisé.
 
     Conserve le comportement d'origine (Splitter avec filtres à gauche)
@@ -192,14 +193,23 @@ class GuiRingPlayerStats(QSplitter):
 
         # 3. Contrôleur
         self.controller = RingStatsController(self.db, self.conf, self.sql)
+        self._automatic = False  # whether the load in progress was started by the tab itself
         self._pending_request: ApplyRequest | None = None  # the load whose parts are arriving (#1087)
         self.controller.dashboard_data_ready.connect(self._on_dashboard_ready)
         self.controller.summary_model_ready.connect(self.table_tab.set_summary_model)
         self.controller.hand_model_ready.connect(self.table_tab.set_hand_model)
         self.controller.hand_model_ready.connect(self.update_hands_tab_data)
-        self.controller.position_data_ready.connect(self.position_tab.update_position_data)
+        self.controller.position_data_ready.connect(self._show_positions)
+        self.controller.sessions_ready.connect(self.dashboard_tab.update_sessions)
         self.controller.no_data_found.connect(self.handle_no_data_found)
         self.controller.hands_skipped.connect(self.clear_hand_results)
+
+        # Loads when first shown, and again after an import, as the other reports do (#943).
+        self._auto_load = TabAutoLoad(self, self.refreshStats, "ring-stats")
+
+    def _show_positions(self, position_stats: dict[str, dict]) -> None:
+        self.position_tab.update_position_data(position_stats)
+        self.dashboard_tab.update_positions(self.position_tab.seat_stats)
 
     def shutdown_workers(self) -> None:
         """Stop DB workers from both the controller and the tab widget.
@@ -239,12 +249,17 @@ class GuiRingPlayerStats(QSplitter):
             no_data_reason = gui_empty_state.NoDataReason(reason)
         except ValueError:
             no_data_reason = gui_empty_state.NoDataReason.NO_ROWS
-        gui_empty_state.show_no_data(self, no_data_reason, context="Ring player stats", db=self.db)
+        # The queries answer after an automatic load has returned: what it was is remembered.
+        gui_empty_state.show_no_data(
+            self, no_data_reason, context="Ring player stats", db=self.db, quiet=self._automatic
+        )
         self.db.rollback()
 
     def clear_results(self) -> None:
         """Empty every view."""
         self.dashboard_tab.update_data({}, [])
+        self.dashboard_tab.update_sessions([])
+        self.dashboard_tab.update_positions({})
         self.table_tab.clear()
         self.position_tab.update_position_data({})
         self.hands_tab.clear()
@@ -256,6 +271,7 @@ class GuiRingPlayerStats(QSplitter):
 
     def refreshStats(self, checkState=None) -> None:
         """Déclenché lors d'un rafraîchissement des filtres."""
+        self._automatic = gui_empty_state.is_automatic_load(self)
         self._pending_request = self.filters.mark_applied()
         # Forcer la mise à jour des feuilles de style pour s'adapter à un changement de thème
         self._apply_theme()

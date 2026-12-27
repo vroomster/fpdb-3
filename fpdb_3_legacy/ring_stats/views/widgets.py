@@ -2,15 +2,19 @@
 
 Widgets graphiques réutilisables pour les vues statistiques de FPDB :
 - KpiCard : Carte KPI avec titre, valeur et jauge de progression
-- GapMeter : Jauge visuelle comparant le VPIP et le PFR
+- StyleBar : Part des mains relancées, suivies et jetées avant le flop
+- PlainTable : Petit tableau en lecture seule, sans défilement
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QPainter, QPen
-from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QPainter, QPainterPath
+from PySide6.QtWidgets import QFrame, QHeaderView, QLabel, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
+from fpdb_3_legacy.cell_colors import install_cell_colors, set_tone
+from fpdb_3_legacy.i18n import gettext as _
+from fpdb_3_legacy.localized_formats import format_number
 from fpdb_3_legacy.ring_stats.styles import get_theme_palette
 
 
@@ -22,8 +26,8 @@ class KpiCard(QFrame):
         self.setObjectName("kpiCard")
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(4)
+        layout.setContentsMargins(0, 0, 20, 0)
+        layout.setSpacing(2)
 
         # Titre de la stat
         self.title_label = QLabel(title)
@@ -64,77 +68,99 @@ class KpiCard(QFrame):
         self.value_label.style().polish(self.value_label)
 
 
-class GapMeter(QWidget):
-    """Jauge visuelle représentant la différence (le 'gap') entre VPIP et PFR."""
+class StyleBar(QWidget):
+    """How a player enters pots: the shares of hands raised, called and folded before the flop."""
 
-    def __init__(self, vpip: float = 0.0, pfr: float = 0.0, parent=None) -> None:
+    _BAR_HEIGHT = 10
+
+    def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.vpip = vpip
-        self.pfr = pfr
-        self.setMinimumHeight(24)
-        self.setMaximumHeight(30)
+        self._shares = (0.0, 0.0, 0.0)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, self._BAR_HEIGHT + 8, 0, 0)
+        self.text = QLabel()
+        self.text.setObjectName("styleBarText")
+        self.text.setTextFormat(Qt.TextFormat.RichText)
+        self.text.setWordWrap(True)
+        layout.addWidget(self.text)
 
     def set_values(self, vpip: float, pfr: float) -> None:
-        """Met à jour les valeurs de VPIP et PFR et redessine le widget."""
-        self.vpip = max(0.0, min(100.0, vpip))
-        self.pfr = max(0.0, min(100.0, pfr))
+        """Split 100% into raises (PFR), calls (the rest of VPIP) and folds."""
+        raised = max(0.0, min(100.0, pfr))
+        played = max(raised, min(100.0, vpip))
+        self._shares = (raised, played - raised, 100.0 - played)
+        self.refresh_theme()
+
+    def _colours(self) -> tuple[str, str, str]:
+        palette = get_theme_palette()
+        return (
+            palette.get("accent", "#319795"),
+            palette.get("graph_ev", "#f59e3d"),
+            palette.get("border", "#4a5568"),
+        )
+
+    def refresh_theme(self, _colors=None, _theme_colors=None) -> None:
+        """Redraw the bar and its key in the current theme's colours."""
+        labels = (_("Raises"), _("Calls"), _("Folds"))
+        self.text.setText(
+            "&nbsp;&nbsp; ".join(
+                f"<span style='color:{colour}'>&#9632;</span> {label}&nbsp;{format_number(share, 0)}%"
+                for label, share, colour in zip(labels, self._shares, self._colours(), strict=True)
+            ),
+        )
         self.update()
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        outline = QPainterPath()
+        outline.addRoundedRect(QRectF(0, 0, self.width(), self._BAR_HEIGHT), 3, 3)
+        painter.setClipPath(outline)
+        left = 0.0
+        for share, colour in zip(self._shares, self._colours(), strict=True):
+            width = self.width() * share / 100.0
+            painter.fillRect(QRectF(left, 0, width, self._BAR_HEIGHT), QColor(colour))
+            left += width
 
-        # Dimensions
-        w = self.width()
-        h = self.height()
-        r = 6.0  # Rayon des coins arrondis
 
-        c = get_theme_palette()
-        border_color = QColor(c.get("border", "#4a5568"))
-        bg_color = QColor(c.get("base", "#1a202c"))
-        pfr_color = QColor(c.get("accent", "#319795"))  # Couleur de l'accent (PFR)
-        gap_color = QColor(c.get("graph_ev", "#f59e3d"))  # Couleur d'attente/passive (VPIP - PFR)
+class PlainTable(QTableWidget):
+    """A short read-only list that shows every row, for a summary beside a chart."""
 
-        # 1. Dessiner le fond (piste vide 100%)
-        painter.setPen(QPen(border_color, 1))
-        painter.setBrush(QBrush(bg_color))
-        rect_bg = QRectF(0, 4, w - 1, h - 8)
-        painter.drawRoundedRect(rect_bg, r, r)
+    _ROW_HEIGHT = 30
 
-        # S'assurer que le VPIP n'est pas inférieur au PFR
-        actual_vpip = max(self.vpip, self.pfr)
+    def __init__(self, headings: list[str], parent=None) -> None:
+        super().__init__(0, len(headings), parent)
+        self.setObjectName("plainTable")
+        self.setHorizontalHeaderLabels(headings)
+        self.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setShowGrid(False)
+        install_cell_colors(self)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.verticalHeader().hide()
+        self.verticalHeader().setDefaultSectionSize(self._ROW_HEIGHT)
+        header = self.horizontalHeader()
+        header.setHighlightSections(False)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        for column in range(len(headings)):
+            heading = self.horizontalHeaderItem(column)
+            if heading is not None:
+                heading.setTextAlignment(self._alignment(column))
+        self.set_rows([])
 
-        # 2. Dessiner le PFR (première partie de la barre)
-        if self.pfr > 0:
-            pfr_width = (self.pfr / 100.0) * (w - 2)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(pfr_color))
-            # Dessiner le rectangle PFR (arrondi à gauche)
-            rect_pfr = QRectF(1, 5, pfr_width, h - 10)
-            painter.drawRoundedRect(rect_pfr, r, r)
+    @staticmethod
+    def _alignment(column: int) -> Qt.AlignmentFlag:
+        side = Qt.AlignmentFlag.AlignRight if column else Qt.AlignmentFlag.AlignLeft
+        return side | Qt.AlignmentFlag.AlignVCenter
 
-        # 3. Dessiner le Gap (VPIP - PFR, partie passive)
-        gap_val = actual_vpip - self.pfr
-        if gap_val > 0:
-            pfr_width = (self.pfr / 100.0) * (w - 2)
-            gap_width = (gap_val / 100.0) * (w - 2)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(gap_color))
-            # Dessiner le rectangle de gap
-            rect_gap = QRectF(1 + pfr_width, 5, gap_width, h - 10)
-            painter.drawRoundedRect(rect_gap, r, r)
-
-        # 4. Afficher du texte d'aide si assez grand
-        if w > 150:
-            painter.setPen(QColor(c.get("text", "#edf2f7")))
-            font = painter.font()
-            font.setPointSize(9)
-            font.setBold(True)
-            painter.setFont(font)
-
-            pfr_text = f"PFR: {self.pfr:.1f}%"
-            gap_text = f"Gap: {gap_val:.1f}%"
-
-            # Positionnement du texte
-            painter.drawText(10, h - 9, pfr_text)
-            painter.drawText(w - 70, h - 9, gap_text)
+    def set_rows(self, rows: list[list[tuple[str, str]]]) -> None:
+        """Fill the table with ``(text, tone)`` cells; the tone is green, red or normal."""
+        self.setRowCount(len(rows))
+        for row, cells in enumerate(rows):
+            for column, (text, tone) in enumerate(cells):
+                item = QTableWidgetItem(text)
+                item.setTextAlignment(self._alignment(column))
+                set_tone(item, {"green": 1, "red": -1}.get(tone, 0))
+                self.setItem(row, column, item)
+        self.setFixedHeight(self.horizontalHeader().sizeHint().height() + len(rows) * self._ROW_HEIGHT + 2)
