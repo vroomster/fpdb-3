@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QBoxLayout, QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from fpdb_3_legacy.active_filter_bar import FlowLayout
 from fpdb_3_legacy.i18n import gettext as _
@@ -29,6 +29,10 @@ if TYPE_CHECKING:
 POSITION_ORDER = ("UTG", "UTG+1", "MP", "MP+1", "HJ", "CO", "Btn", "SB", "BB")
 #: The list is a reminder of the last days, not the Sessions screen.
 RECENT_SESSIONS = 5
+
+
+#: The width from which the seats' table has room for its figures beside the curve.
+SEATS_BESIDE_CURVE = 860
 
 
 class ProfitGraphWidget(pg.PlotWidget):
@@ -174,12 +178,20 @@ class DashboardTab(QScrollArea):
         layout.setSpacing(18)
 
         layout.addLayout(self._key_numbers())
-        middle = QHBoxLayout()
+        middle = self._middle = QHBoxLayout()
         middle.setSpacing(24)
         middle.addLayout(self._curve(), 3)
         middle.addLayout(self._seats_and_style(), 2)
         layout.addLayout(middle, 1)
         layout.addLayout(self._recent_sessions())
+
+    def resizeEvent(self, event) -> None:  # noqa: N802  # pylint: disable=invalid-name  # Qt override
+        """Put the seats under the curve when there is no room for them beside it."""
+        beside = event.size().width() >= SEATS_BESIDE_CURVE
+        way = QBoxLayout.Direction.LeftToRight if beside else QBoxLayout.Direction.TopToBottom
+        if self._middle.direction() != way:
+            self._middle.setDirection(way)
+        super().resizeEvent(event)
 
     def _key_numbers(self) -> QHBoxLayout:
         """The net result first and larger, the rest beside it."""
