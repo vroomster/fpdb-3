@@ -87,6 +87,8 @@ SURFACE_COLOR_ROLES = (
     "grid",
     "selection",
     "selection_text",
+    "felt",
+    "felt_rim",
 )
 
 
@@ -364,6 +366,9 @@ class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' wh
             "input_hover": self._tone(base, 125 if dark else 96),
             "selection": selection,
             "selection_text": selection_text,
+            # The card table is green under every theme: it is a table, not a surface.
+            "felt": roles.get("felt", "#1b5140" if dark else "#2c725b"),
+            "felt_rim": roles.get("felt_rim", "#0a1310" if dark else "#1d4a3b"),
             "selection_soft": self._tone(highlight, 78 if dark else 188),
             "tooltip": self._tone(window, 145 if dark else 92),
             "tooltip_border": self._tone(highlight, 118 if dark else 88),
@@ -599,9 +604,24 @@ class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' wh
             QFrame#handPreview QLabel {{
                 font-size: 13px;
             }}
-            QFrame#handPreview QLabel#sectionHeading, QFrame#handPreview QLabel#handResult {{
-                font-size: 15px;
+            QFrame#handPreview QLabel#sectionHeading {{
+                font-size: 14px;
                 font-weight: 700;
+            }}
+            QFrame#handPreview QLabel#handResult {{
+                font-size: 22px;
+                font-weight: 700;
+            }}
+            QFrame#actionLine {{
+                background-color: transparent;
+                border: 0;
+                border-radius: 4px;
+            }}
+            QFrame#actionLine:hover, QFrame#actionLine[current="true"] {{
+                background-color: {c["selection"]};
+            }}
+            QFrame#actionLine[current="true"] QLabel {{
+                color: {c["selection_text"]};
             }}
             QFrame#hairline {{
                 background-color: {c["border"]};
@@ -640,6 +660,9 @@ class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' wh
                 padding: 8px 20px;
                 font-weight: 600;
                 text-transform: none;
+            }}
+            QPushButton#primaryButton[compact="true"] {{
+                padding: 6px 16px;
             }}
             QPushButton#primaryButton:hover {{
                 background-color: {c["accent_hover"]};

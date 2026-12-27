@@ -267,25 +267,140 @@ def test_actions_are_worded_and_folds_in_a_row_share_a_line() -> None:
     ]
 
 
-def test_the_preview_shows_the_cards_that_were_shown(qtbot) -> None:
+def _played_hand() -> Any:
+    """Hero raises, one folds, the last calls; a bet on the flop takes it."""
+    from decimal import Decimal
+
+    streets = ["BLINDSANTES", "PREFLOP", "FLOP", "TURN", "RIVER"]
+    cards = {"Hero": ["Ah", "Kh"], "<Villain>": ["Qs", "Qd"]}
+    d = Decimal
+    return SimpleNamespace(
+        handid="77",
+        hero="Hero",
+        sitename="Room",
+        tablename="Elnath",
+        maxseats=3,
+        buttonpos=1,
+        gametype={"base": "hold", "category": "holdem", "currency": "USD", "type": "ring", "bb": "1"},
+        players=[[1, "Hero", "100", "0"], [2, "Quiet", "100", "S"], [3, "<Villain>", "100", "B"]],
+        allStreets=streets,
+        actionStreets=streets,
+        board={"FLOP": ["2h", "3h", "4h"]},
+        actions={
+            "BLINDSANTES": [("Quiet", "small blind", d("0.5"), False), ("<Villain>", "big blind", d(1), False)],
+            "PREFLOP": [
+                ("Hero", "raises", d(2), d(3), d(1), False),
+                ("Quiet", "folds"),
+                ("<Villain>", "calls", d(2), False),
+            ],
+            "FLOP": [("<Villain>", "checks"), ("Hero", "bets", d(4), False), ("<Villain>", "folds")],
+            "TURN": [],
+            "RIVER": [],
+        },
+        collectees={"Hero": d("6.5")},
+        pot=SimpleNamespace(returned={"Hero": d(4)}, pots=[]),
+        totalpot=d("6.5"),
+        net_collected={"Hero": d("3.5")},
+        join_holecards=lambda player, asList: cards.get(player, ["0x", "0x"]),  # noqa: N803 - the hand's own name
+        get_player_position=lambda player: {"Hero": "0", "<Villain>": "B"}.get(player, "S"),
+    )
+
+
+@pytest.fixture
+def pane(qtbot) -> Any:
     from fpdb_3_legacy.hand_preview import HandPreview
 
-    drawn: list[str] = []
-
-    def draw(cards: str) -> QPixmap:
-        drawn.append(cards)
-        return QPixmap(30, 42)
-
-    preview = HandPreview(draw)
+    preview = HandPreview(lambda _cards: QPixmap(30, 42))
     qtbot.addWidget(preview)
-    preview.show_hand(_hand(), "Hero", lambda position: str(position), to_review=True)
-    assert drawn == ["Ah Kh", "Qs Qd", "2h 3h 4h"]
-    texts = [label.text() for label in preview.findChildren(QLabel) if not label.isHidden()]
-    assert "+$4.50" in texts
+    preview.resize(560, 700)
+    preview.show()
+    return preview
+
+
+def test_a_hand_opens_on_its_result_and_steps_back_to_its_start(pane, qtbot) -> None:
+    pane.show_hand(_played_hand(), "Hero", str, to_review=True)
+    assert not pane.review_button.isEnabled()
+    _settle()
+    texts = [label.text() for label in pane.findChildren(QLabel) if not label.isHidden()]
+    assert "Won $3.50" in texts
     assert any("&lt;Villain&gt;" in text for text in texts)  # a name is text, never markup
-    assert not preview.review_button.isEnabled()
-    with qtbot.waitSignal(preview.replayRequested):
-        qtbot.mouseClick(preview.replay_button, Qt.MouseButton.LeftButton)
+    table = pane.table
+    assert table.step == table.steps.last
+    assert "2h 3h 4h" in table.described() and "Hero: wins $6.50" in table.described()
+    assert not pane.next_button.isEnabled()
+
+    table.go_to(0)  # the blinds are already in
+    assert "Pot $1.50" in table.described() and "2h" not in table.described()
+    assert not pane.back_button.isEnabled()
+    qtbot.mouseClick(pane.next_button, Qt.MouseButton.LeftButton)
+    assert "Hero: raises" in table.described() and "Pot $4.50" in table.described()
+
+
+def test_clicking_an_action_puts_it_on_the_table_and_marks_it(pane, qtbot) -> None:
+    pane.show_hand(_played_hand(), "Hero", str)
+    bet = next(line for line in pane._lines if any("bets" in label.text() for label in line.findChildren(QLabel)))
+    qtbot.mouseClick(bet, Qt.MouseButton.LeftButton)
+    assert "Hero: bets" in pane.table.described() and "Pot $10.50" in pane.table.described()
+    assert [line for line in pane._lines if line.property("current")] == [bet]
+    pane.table.grab()  # and it can be drawn
+
+
+def test_playing_runs_from_the_start_to_the_result(pane, qtbot) -> None:
+    pane.show_hand(_played_hand(), "Hero", str)
+    pane._timer.setInterval(1)
+    qtbot.mouseClick(pane.play_button, Qt.MouseButton.LeftButton)
+    assert pane.playing and pane.table.step == 0
+    qtbot.waitUntil(lambda: not pane.playing, timeout=2000)
+    assert pane.table.step == pane.table.steps.last
+    pane.play(True)
+    pane.show_hand(_played_hand(), "Hero", str)
+    assert not pane.playing  # another hand does not start by itself
+
+
+def test_a_hand_that_cannot_be_stepped_through_is_still_written_out(pane, qtbot) -> None:
+    pane.show_hand(_hand(), "Hero", str)  # it carries no stacks, streets or pot
+    assert pane.table.steps is None and not pane.table.isVisible()
+    assert any("raises to" in label.text() for label in pane.findChildren(QLabel))
+    with qtbot.waitSignal(pane.replayRequested):
+        qtbot.mouseClick(pane.replay_button, Qt.MouseButton.LeftButton)
+
+
+def test_the_actions_go_beside_the_table_in_a_wide_pane(pane) -> None:
+    from PySide6.QtWidgets import QBoxLayout
+
+    pane.show_hand(_played_hand(), "Hero", str)
+    assert pane._middle.direction() == QBoxLayout.Direction.TopToBottom
+    pane.resize(900, 700)
+    _settle()
+    assert pane._middle.direction() == QBoxLayout.Direction.LeftToRight
+
+
+def test_the_actions_have_their_height_at_once(pane) -> None:
+    pane.show()
+    _settle()
+    for _again in range(2):
+        pane.show_hand(_played_hand(), "Hero", str)
+        assert all(line.height() >= line.minimumSizeHint().height() for line in pane._lines)
+
+
+@pytest.mark.parametrize("players", range(2, 11))
+def test_no_two_hands_overlap_around_the_table(players) -> None:
+    from PySide6.QtCore import QPointF, QRectF
+
+    from fpdb_3_legacy.GuiReplayer import seat_anchors
+    from fpdb_3_legacy.hand_table import CROWDED, DESIGN, HandTable
+
+    half = QPointF(DESIGN.width() / 2, DESIGN.height() / 2)
+    width, height = (104, 42) if players >= CROWDED else (122, 46)
+    panels = []
+    for anchor in seat_anchors(players):
+        panel = QRectF(0, 0, width, height)
+        panel.moveCenter(QPointF(anchor.x * (half.x() - width / 2 - 4), anchor.y * (half.y() - height / 2 - 4)))
+        panels.append(panel)
+    areas = HandTable._card_areas([["Ah", "Kh"]] * players, panels, half)
+    for seat, area in enumerate(areas):
+        others = [rect for other in range(players) if other != seat for rect in (areas[other], panels[other])]
+        assert not any(area.intersects(rect) for rect in others)
 
 
 def test_the_flat_sheet_is_only_for_the_themes_made_for_it(monkeypatch) -> None:

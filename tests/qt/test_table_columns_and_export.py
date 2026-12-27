@@ -350,7 +350,7 @@ def test_each_viewer_saves_its_layout_under_its_own_name(fixture, name, request,
 @pytest.mark.parametrize(
     ("fixture", "first"),
     [
-        ("cash_viewer", ["Date", "Stakes", "Pos", "Street0", "Street1-4", "Total Pot", "Net", "Flags"]),
+        ("cash_viewer", ["Date", "Stakes", "Pos", "Street0", "Net", "Street1-4", "Total Pot", "Flags"]),
         ("tourney_viewer", ["Stakes", "Pos", "Street0", "Net", "Game", "Players"]),
     ],
 )

@@ -30,4 +30,6 @@
   <color name="grid">#2e3238</color>
   <color name="selection">#2a2f36</color>
   <color name="selection_text">#e8eaed</color>
+  <color name="felt">#1c4c3e</color>
+  <color name="felt_rim">#0e1012</color>
 </resources>

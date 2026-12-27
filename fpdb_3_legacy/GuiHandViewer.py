@@ -84,7 +84,7 @@ from fpdb_3_legacy.hand_bookmark_filters import (
     build_bookmark_clauses,
 )
 from fpdb_3_legacy.hand_bookmarks import REVIEW_UNREVIEWED, HandBookmarkRepository
-from fpdb_3_legacy.hand_preview import HandPreview
+from fpdb_3_legacy.hand_preview import POSITION_NAMES, HandPreview, ListAndHand
 from fpdb_3_legacy.hand_review_dialog import add_batch_review_action, add_review_action
 from fpdb_3_legacy.hand_review_filter import ReviewFilterDraft
 from fpdb_3_legacy.hand_share_dialog import add_share_actions
@@ -134,7 +134,7 @@ QUICK_FLAG_CONDITIONS = (
 
 #: What the table shows first until the user moves a column: the hand and its result fit
 #: next to the filters on half a 1920 px screen (#1378). The others follow in their order.
-DEFAULT_COLUMN_ORDER = ("Date", "Stakes", "Pos", "Street0", "Street1-4", "Total Pot", "Net")
+DEFAULT_COLUMN_ORDER = ("Date", "Stakes", "Pos", "Street0", "Net", "Street1-4", "Total Pot")
 
 #: The columns shown until the user picks others from the header's menu: enough to find a
 #: hand. The one selected is written out in full beside the list.
@@ -311,17 +311,11 @@ class GuiHandViewer(QSplitter):
         self.view.setItemDelegate(HandViewerSelectionDelegate(self.view))
         self.view.setSelectionBehavior(QTableView.SelectRows)
         self.view.setShowGrid(False)
-        # The list, and the selected hand written out beside it.
+        # The list, and the selected hand on a table beside it.
         self.preview = HandPreview(self.render_cards)
         self.preview.replayRequested.connect(lambda: self.row_activated(self.view.currentIndex()))
         self.preview.reviewRequested.connect(self._mark_shown_hand_to_review)
-        self.results = QSplitter(Qt.Orientation.Horizontal)
-        self.results.setObjectName("handsAndPreview")
-        self.results.addWidget(self.view)
-        self.results.addWidget(self.preview)
-        self.results.setStretchFactor(0, 1)
-        self.results.setStretchFactor(1, 0)
-        self.results.setCollapsible(0, False)
+        self.results = ListAndHand(self.view, self.preview)
         self.report_layout.set_results(self.results)  # the stretch goes to the hands, not the bar (#1084)
         self.model = QStandardItemModel(0, len(self.colnum), self.view)
         self.filterModel = QSortFilterProxyModel()
@@ -573,6 +567,8 @@ class GuiHandViewer(QSplitter):
             columns.fit()
         else:
             self.view.resizeColumnsToContents()
+        if (results := getattr(self, "results", None)) is not None:
+            results.share()
 
     def _apply_visible_columns(self) -> None:
         for name, index in self.colnum.items():
@@ -1646,20 +1642,7 @@ class GuiHandViewer(QSplitter):
         "fusion": "Fusion",
     }
     _LIMIT_NAMES = {"nl": "NL", "pl": "PL", "fl": "FL", "cn": "CN", "cp": "CP"}
-    _POSITION_NAMES = {
-        "S": "SB",
-        "B": "BB",
-        "0": "BTN",
-        "1": "CO",
-        "2": "HJ",
-        "3": "LJ",
-        "4": "MP",
-        "5": "MP",
-        "6": "UTG",
-        "7": "UTG",
-        "8": "Other",
-        "9": "Unknown",
-    }
+    _POSITION_NAMES = POSITION_NAMES
 
     def _format_game(self, hand) -> str:
         cat = hand.gametype.get("category", "")
