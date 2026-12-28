@@ -45,6 +45,7 @@ def _idle_auto_import():
     tab.config_observer = None
     tab.pipe_to_hud = None
     tab._hud_timer = None
+    tab.swc_attach_thread = None
     return tab
 
 
@@ -72,6 +73,19 @@ def _bulk_import(*, importing: bool = False):
         tab.import_thread.isRunning.return_value = True
         tab.import_thread.wait.return_value = False
     return tab
+
+
+def test_closing_the_tab_cancels_a_pending_capture_before_waiting_for_the_hud() -> None:
+    """The capture cannot be unloaded once it is in the client, and the HUD can take seconds to quit."""
+    tab = _running_auto_import()
+    order: list[str] = []
+    tab._cancel_swc_attach.side_effect = lambda: order.append("cancel capture")
+    tab.stop_hud = MagicMock(side_effect=lambda: order.append("stop HUD"))
+    Importer._orphaned_imports.clear()
+
+    tab.shutdown_workers()
+
+    assert order == ["cancel capture", "stop HUD"]
 
 
 # --- Auto Import -------------------------------------------------------------

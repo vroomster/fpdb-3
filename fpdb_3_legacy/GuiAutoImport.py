@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
 from fpdb_3_legacy import Configuration, Importer, live_capture_consent
 from fpdb_3_legacy.disabled_sites import is_site_import_only
 from fpdb_3_legacy.hud_diagnostics import session_id
+from fpdb_3_legacy.hud_quit import QUIT_REQUEST
 from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.interlocks import (
     HUD_ALREADY_RUNNING_EXIT_CODE,
@@ -86,11 +87,19 @@ STOP_WAIT_MS = 5000
 
 # How often a running HUD process is looked at, so its checkbox follows a HUD
 # that failed to start, crashed or was closed from its own window.
-HUD_POLL_MS = 1500
+HUD_POLL_MS = 250
 
-# How long turning the HUD off waits for its process: a HUD started straight
-# after must find the single-HUD lock and the socket port free.
+# How long a HUD asked to quit is given: it may be waiting up to five seconds
+# for a hand bookmark to be written.
+HUD_QUIT_WAIT_SECONDS = 8
+
+# How long an ended process is waited for: a HUD started straight after must
+# find the single-HUD lock and the socket port free.
 HUD_EXIT_WAIT_SECONDS = 2
+
+# A HUD still alive after this long owns the single-HUD lock even if it could
+# not leave its note there: one that is refused the lock exits at once.
+HUD_READY_FALLBACK_SECONDS = 15
 
 # The one room with no hand history files, and so the only one the native
 # capture has anything to do for.
@@ -583,7 +592,11 @@ class GuiAutoImport(QWidget):
         # stopped while the other keeps going.
         self.pipe_to_hud: subprocess.Popen[Any] | None = None
         self._hud_timer: QTimer | None = None
-        self._hud_startup_checked = False
+        self._hud_ready = False
+        self._hud_launched_at = 0.0
+        self._hud_previous_owner: str | None = None
+        # When the HUD was asked to quit, None while it was not.
+        self._hud_quit_asked_at: float | None = None
         self.doAutoImportBool = False
 
         self.cli = cli
@@ -1500,13 +1513,16 @@ class GuiAutoImport(QWidget):
     def hudClicked(self) -> None:  # noqa: N802 - named like startClicked
         """Start or stop the HUD, leaving Auto Import as it is."""
         if not self.hudButton.isChecked():
-            if self.pipe_to_hud is not None:
-                self.stop_hud()
-                self.addText(_("\nHUD stopped."), "hud")
+            if self.pipe_to_hud is not None and self._hud_quit_asked_at is None:
+                # The poll below notices the exit, so the window stays usable.
+                self._ask_hud_to_quit()
+                self.hudButton.setEnabled(False)
                 self._update_hud_status()
             return
         if self.pipe_to_hud is not None:
             return
+        # A HUD that was killed leaves its note on the lock behind.
+        self._hud_previous_owner = read_lock_owner()
         try:
             self._launch_hud()
         except Exception:
@@ -1515,10 +1531,10 @@ class GuiAutoImport(QWidget):
             self.addText(f"\n*** {error_msg}", "error")
             self._hud_ended()
             return
-        self.importer.setCallHud(True)
-        self._hud_startup_checked = False
+        self._hud_ready = False
+        self._hud_launched_at = time.monotonic()
         self._hud_timer = QTimer(self)
-        self._hud_timer.timeout.connect(self._check_hud_process_started)
+        self._hud_timer.timeout.connect(self._check_hud_process)
         self._hud_timer.start(HUD_POLL_MS)
         self.addText(_("\nHUD started."), "hud")
         self._update_hud_status()
@@ -1528,45 +1544,95 @@ class GuiAutoImport(QWidget):
         process = self.pipe_to_hud
         return process is not None and process.poll() is None
 
-    def stop_hud(self) -> None:
-        """End the HUD process, if there is one.
+    def _hud_owns_lock(self) -> bool:
+        """Whether the HUD launched here holds the single-HUD lock, and so the port hands are sent to.
 
-        Touches no child widget, because closing the tab and quitting the
-        application both come through here.
+        Until then the port may belong to the HUD of another fpdb, on another
+        database, where the same hand ids name other hands. Told by session
+        rather than pid: a virtual environment's Python on Windows runs the HUD
+        in a child of the process launched here.
         """
+        owner = read_lock_owner()
+        if owner is not None and owner != self._hud_previous_owner and f"session={session_id()!r}" in owner:
+            return True
+        return time.monotonic() - self._hud_launched_at > HUD_READY_FALLBACK_SECONDS
+
+    def _ask_hud_to_quit(self) -> None:
+        """Send the HUD no more hands and have it close down in order."""
         self.importer.setCallHud(False)
-        if self._hud_timer is not None:
-            # Already deleted by Qt when the application is on its way out.
-            with suppress(RuntimeError):
-                self._hud_timer.stop()
-                self._hud_timer.deleteLater()
-            self._hud_timer = None
+        self._hud_quit_asked_at = time.monotonic()
         process = self.pipe_to_hud
-        self.pipe_to_hud = None
-        if process is None or process.poll() is not None:
+        if process is None or process.stdin is None:
             return
-        with suppress(OSError):
-            process.terminate()
-        try:
-            process.wait(timeout=HUD_EXIT_WAIT_SECONDS)
-        except subprocess.TimeoutExpired:
-            log.warning("HUD process %s did not stop in time; killing it", process.pid)
+        # Gone already, or its end of the pipe is closed.
+        with suppress(OSError, ValueError):
+            process.stdin.write(QUIT_REQUEST)
+            process.stdin.flush()
+
+    def _end_hud_process(self) -> None:
+        """End a HUD that did not quit, and keep track of one that still runs after that."""
+        process = self.pipe_to_hud
+        if process is None:
+            return
+        for end in (process.terminate, process.kill):
+            if process.poll() is not None:
+                break
+            log.warning("HUD process %s did not quit; ending it", process.pid)
             with suppress(OSError):
-                process.kill()
+                end()
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=HUD_EXIT_WAIT_SECONDS)
+        if process.poll() is None:
+            log.error("HUD process %s could not be ended", process.pid)
+            return
+        self.pipe_to_hud = None
+
+    def _stop_hud_timer(self) -> None:
+        if self._hud_timer is None:
+            return
+        # Already deleted by Qt when the application is on its way out.
+        with suppress(RuntimeError):
+            self._hud_timer.stop()
+            self._hud_timer.deleteLater()
+        self._hud_timer = None
+
+    def stop_hud(self) -> None:
+        """End the HUD process, if there is one, and wait until it is gone.
+
+        For closing the tab and quitting the application, after which nothing
+        is left to poll it. Touches no child widget for the same reason.
+        """
+        self._stop_hud_timer()
+        process = self.pipe_to_hud
+        if process is None:
+            return
+        self.importer.setCallHud(False)
+        if process.poll() is None:
+            if self._hud_quit_asked_at is None:
+                self._ask_hud_to_quit()
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=HUD_QUIT_WAIT_SECONDS)
+        self._end_hud_process()
 
     def _hud_ended(self) -> None:
         """Bring the controls in line with a HUD that failed to start or is gone."""
-        self.stop_hud()
+        self.importer.setCallHud(False)
+        self._stop_hud_timer()
+        self._hud_quit_asked_at = None
+        self.pipe_to_hud = None
         if self.cli:
             return
         with QSignalBlocker(self.hudButton):
             self.hudButton.setChecked(False)
+        self.hudButton.setEnabled(True)
         self._update_hud_status()
 
     def _update_hud_status(self) -> None:
         """Say what the HUD is doing, above all when it is on with nothing feeding it."""
         hud = self.pipe_to_hud is not None
-        if hud and self.doAutoImportBool:
+        if hud and self._hud_quit_asked_at is not None:
+            text = _("Stopping the HUD...")
+        elif hud and self.doAutoImportBool:
             text = _("HUD on. Stats appear at a table once its next hand is imported.")
         elif hud:
             text = _("HUD on, but Auto Import is off: no new hands reach the HUD until you start Auto Import.")
@@ -1574,18 +1640,27 @@ class GuiAutoImport(QWidget):
             text = _("HUD off.")
         self.hudStatusLabel.setText(text)
 
-    def _check_hud_process_started(self) -> None:
+    def _check_hud_process(self) -> None:
         """Report a HUD process that has exited, during its startup or later."""
         process = self.pipe_to_hud
         if process is None:
             return
         return_code = process.poll()
+        if self._hud_quit_asked_at is not None:
+            if return_code is None and time.monotonic() - self._hud_quit_asked_at > HUD_QUIT_WAIT_SECONDS:
+                self._end_hud_process()
+                self._hud_quit_asked_at = time.monotonic()  # before another try, if it still runs
+            if process.poll() is not None:
+                self.addText(_("\nHUD stopped."), "hud")
+                self._hud_ended()
+            return
         if return_code is None:
-            if not self._hud_startup_checked:
-                self._hud_startup_checked = True
+            if not self._hud_ready and self._hud_owns_lock():
+                self._hud_ready = True
+                self.importer.setCallHud(True)
                 log.info("HUD process %s is running", process.pid)
             return
-        if self._hud_startup_checked and return_code == 0:
+        if self._hud_ready and return_code == 0:
             log.info("HUD process %s was closed", process.pid)
             self.addText(_("\nThe HUD was closed."), "hud")
             self._hud_ended()
@@ -1609,7 +1684,7 @@ class GuiAutoImport(QWidget):
                 "another FPDB HUD is running is unknown. See HUD-log.txt for the underlying "
                 "error. If no other HUD is running, retrying usually succeeds."
             )
-        elif self._hud_startup_checked:
+        elif self._hud_ready:
             msg = f"The HUD stopped unexpectedly with code {return_code}"
         else:
             msg = f"HUD_main exited during startup with code {return_code}"
@@ -1752,11 +1827,12 @@ class GuiAutoImport(QWidget):
         using them; it finishes on its own, holding what it holds.
         """
         self._teardown_config_observer()
+        # Before anything that can wait: an injection cannot be taken back.
+        self._cancel_swc_attach()
         self.stop_hud()
         if not self.doAutoImportBool and self.importtimer is None:
             return
         self.doAutoImportBool = False
-        self._cancel_swc_attach()
         if self.importtimer:
             self.importtimer.stop()
             self.importtimer.deleteLater()

@@ -1028,10 +1028,7 @@ class fpdb(QMainWindow):
             finally:
                 self.release_global_lock()
         else:
-            self.warning_box(
-                "Cannot open Database Maintenance window because other"
-                " windows have been opened. Re-start fpdb to use this option.",
-            )
+            self._warn_maintenance_unavailable()
 
     def dia_recreate_hudcache(self, widget, data=None) -> None:
         if self.obtain_global_lock("dia_recreate_hudcache"):
@@ -1083,10 +1080,7 @@ class fpdb(QMainWindow):
             finally:
                 self.release_global_lock()
         else:
-            self.warning_box(
-                "Cannot open Database Maintenance window because other windows have been opened. "
-                "Re-start fpdb to use this option.",
-            )
+            self._warn_maintenance_unavailable()
 
     def help_research_omaha(self, widget, data=None) -> None:
         """Open the Omaha reading of the Research Browser (#353).
@@ -1128,10 +1122,7 @@ class fpdb(QMainWindow):
         from fpdb_3_legacy.analytics_rebuild import rebuild_subsystems
 
         if not self.obtain_global_lock("dia_rebuild_analytics"):
-            self.warning_box(
-                "Cannot open Database Maintenance window because"
-                " other windows have been opened. Re-start fpdb to use this option.",
-            )
+            self._warn_maintenance_unavailable()
             return
         try:
             # Deliberately not stale_subsystems(): that list includes rows a
@@ -1207,20 +1198,12 @@ class fpdb(QMainWindow):
             finally:
                 self.release_global_lock()
         else:
-            self.warning_box(
-                "Cannot open Database Maintenance window because"
-                " other windows have been opened. Re-start fpdb to use this option.",
-            )
+            self._warn_maintenance_unavailable()
 
     def dia_repair_hand_raises(self, widget, data=None) -> None:
         """Recompute the per-street raise counts that older imports shifted (#968)."""
         if not self.obtain_global_lock("dia_repair_hand_raises"):
-            self.warning_box(
-                _(
-                    "Cannot open Database Maintenance window because other windows have been opened."
-                    " Re-start fpdb to use this option.",
-                ),
-            )
+            self._warn_maintenance_unavailable()
             return
         try:
             title = _("Repair Raise Counts")
@@ -1254,12 +1237,7 @@ class fpdb(QMainWindow):
     def dia_repair_walk_chances(self, widget, data=None) -> None:
         """Clear the VPIP and aggression opportunities that older imports gave to a walk (#968)."""
         if not self.obtain_global_lock("dia_repair_walk_chances"):
-            self.warning_box(
-                _(
-                    "Cannot open Database Maintenance window because other windows have been opened."
-                    " Re-start fpdb to use this option.",
-                ),
-            )
+            self._warn_maintenance_unavailable()
             return
         try:
             title = _("Repair Walk Opportunities")
@@ -1295,12 +1273,7 @@ class fpdb(QMainWindow):
     def dia_repair_blind_chances(self, widget, data=None) -> None:
         """Give back the VPIP opportunities that older imports took from a folded blind (#1440)."""
         if not self.obtain_global_lock("dia_repair_blind_chances"):
-            self.warning_box(
-                _(
-                    "Cannot open Database Maintenance window because other windows have been opened."
-                    " Re-start fpdb to use this option.",
-                ),
-            )
+            self._warn_maintenance_unavailable()
             return
         try:
             title = _("Repair Blind Opportunities")
@@ -2231,13 +2204,12 @@ class fpdb(QMainWindow):
             self.load_profile(create_db=True)
 
     def obtain_global_lock(self, source):
-        # The HUD reads the database on its own connection and, without Auto
-        # Import, holds no lock: maintenance must not start underneath it.
-        if any(isinstance(t, GuiAutoImport.GuiAutoImport) and t.hud_is_running() for t in self.threads):
-            log.info("Global lock not taken by %s: the HUD is running", source)
-            self.statusBar().showMessage(_("Turn off the HUD first."), 10000)
-            return False
         ret = self.lock.acquire(source=source)  # will return false if lock is already held
+        self._hud_blocks_maintenance = ret and not self._hold_off_hud()
+        if self._hud_blocks_maintenance:
+            log.info("Global lock given back by %s: a HUD is running", source)
+            self.lock.release()
+            return False
         if ret:
             log.info(f"Global lock taken by {source}")
             self.lockTakenBy = source
@@ -2246,6 +2218,35 @@ class fpdb(QMainWindow):
         return ret
         # need to release it later:
         # self.lock.release()
+
+    def _hold_off_hud(self) -> bool:
+        """Take the single-HUD lock for the length of a maintenance action; False when a HUD runs.
+
+        A HUD reads the database on its own connection and, without Auto
+        Import, nothing holds the global lock for it, here or in another fpdb.
+        """
+        if any(isinstance(t, GuiAutoImport.GuiAutoImport) and t.hud_is_running() for t in self.threads):
+            # Also while it is still starting, before it has the lock.
+            return False
+        try:
+            self._hud_lock = interlocks.acquire_hud_instance_lock("fpdb database maintenance")
+        except interlocks.LockUndeterminedError:
+            # No HUD can start either while its lock cannot be tested.
+            log.warning("The single-HUD lock could not be tested; maintenance goes on", exc_info=True)
+        except interlocks.SingleInstanceError:
+            return False
+        return True
+
+    def _warn_maintenance_unavailable(self) -> None:
+        """Say why obtain_global_lock refused, and what to do about it."""
+        if self._hud_blocks_maintenance:
+            message = _("Database maintenance cannot run while the HUD is on. Turn off the HUD, then try again.")
+        else:
+            message = _(
+                "Cannot open Database Maintenance window because other windows have been opened."
+                " Re-start fpdb to use this option.",
+            )
+        self.warning_box(message)
 
     def cleanup(self) -> None:
         """Perform cleanup tasks (db disconnect, etc.) on application exit."""
@@ -2258,6 +2259,7 @@ class fpdb(QMainWindow):
         for thread in self.threads:
             # The HUD is a process of its own and would outlive fpdb.
             if isinstance(thread, GuiAutoImport.GuiAutoImport):
+                thread._cancel_swc_attach()
                 thread.stop_hud()
 
         if self.db is not None:
@@ -2340,6 +2342,9 @@ class fpdb(QMainWindow):
         return True
 
     def release_global_lock(self) -> None:
+        if self._hud_lock is not None:
+            self._hud_lock.release()
+            self._hud_lock = None
         self.lock.release()
         self.lockTakenBy = None
         log.info("Global lock released.")
@@ -2930,6 +2935,8 @@ class fpdb(QMainWindow):
             self.setWindowIcon(QIcon(cards))
         set_locale_translation()
         self.lock = interlocks.InterProcessLock(name="fpdb_global_lock")
+        self._hud_lock: Any = None  # held with the global lock during maintenance
+        self._hud_blocks_maintenance = False
         self.config = None
         self.db = None
         self.status_bar: Any = None

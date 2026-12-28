@@ -403,7 +403,7 @@ def test_check_hud_process_started_clears_terminated_process():
     gui.pipe_to_hud = process
     gui.addText = MagicMock()
 
-    gui._check_hud_process_started()
+    gui._check_hud_process()
 
     gui.addText.assert_called_once_with("\n*** HUD_main exited during startup with code 7", "error")
     assert gui.pipe_to_hud is None
@@ -423,7 +423,7 @@ def test_an_untestable_lock_is_not_reported_as_another_hud():
     gui.pipe_to_hud = process
     gui.addText = MagicMock()
 
-    gui._check_hud_process_started()
+    gui._check_hud_process()
 
     message = gui.addText.call_args.args[0]
     assert "could not be tested" in message
