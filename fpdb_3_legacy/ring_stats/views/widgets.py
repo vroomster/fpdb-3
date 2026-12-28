@@ -69,7 +69,7 @@ class KpiCard(QFrame):
 
 
 class StyleBar(QWidget):
-    """How a player enters pots: the shares of hands raised, called and folded before the flop."""
+    """How a player enters pots: the shares of hands raised, called and given no money."""
 
     _BAR_HEIGHT = 10
 
@@ -85,7 +85,10 @@ class StyleBar(QWidget):
         layout.addWidget(self.text)
 
     def set_values(self, vpip: float, pfr: float) -> None:
-        """Split 100% into raises (PFR), calls (the rest of VPIP) and folds."""
+        """Split 100% into raises (PFR), calls (the rest of VPIP) and the hands with no money put in.
+
+        The last are folds, and the big blind's checks.
+        """
         raised = max(0.0, min(100.0, pfr))
         played = max(raised, min(100.0, vpip))
         self._shares = (raised, played - raised, 100.0 - played)
@@ -101,7 +104,7 @@ class StyleBar(QWidget):
 
     def refresh_theme(self, _colors=None, _theme_colors=None) -> None:
         """Redraw the bar and its key in the current theme's colours."""
-        labels = (_("Raises"), _("Calls"), _("Folds"))
+        labels = (_("Raises"), _("Calls"), _("Folds and checks"))
         self.text.setText(
             "&nbsp;&nbsp; ".join(
                 f"<span style='color:{colour}'>&#9632;</span> {label}&nbsp;{format_number(share, 0)}%"

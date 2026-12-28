@@ -982,13 +982,7 @@ class TourHandViewer(QSplitter):
         hand_id = self._shown_hand_id()
         if hand_id is None:
             return
-        listed = hand_id in self.annotations.bookmarked
-        done = (
-            self.annotations.set_reviewed(hand_id, REVIEW_UNREVIEWED)
-            if listed
-            else self.annotations.toggle_favorite(hand_id)
-        )
-        if done:
+        if self.annotations.mark_to_review(hand_id):
             self.preview.set_to_review(self.annotations.review_status_of(hand_id) == REVIEW_UNREVIEWED)
 
     def _say_what_the_targets_carry(self) -> None:

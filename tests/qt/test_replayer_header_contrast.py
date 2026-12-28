@@ -11,7 +11,8 @@ panel the code paints itself in a fixed dark colour (``#1b252b``, ``#171d22``,
 ``QColor(20, 29, 34, 225)``, ``QColor(18, 25, 29, 230)``), so white is right there
 in both themes and those literals stay.
 
-What is pinned here, measured off the rendered canvas rather than read off the
+The title has since moved to a label of its own above the canvas, which is what is
+measured now. What is pinned here, off the rendered window rather than read off the
 source: the title ink follows the theme, it reaches the WCAG floor against the
 ground it is actually drawn on in both bundled themes, and the two themes do not
 share one literal.
@@ -24,6 +25,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from PySide6.QtCore import QPoint, QRect
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
@@ -44,10 +46,6 @@ THEMES = ("dark_teal.xml", "light_blue.xml")
 #: What a title at body size needs against the ground it sits on: WCAG 1.4.3.
 CONTRAST_MIN = color_contrast.TEXT_MIN
 
-#: The title strip _draw_header paints into: QRectF(28, 18, width - 56, 28).
-STRIP_TOP = 18
-STRIP_HEIGHT = 28
-STRIP_LEFT = 28
 
 
 def _hex(image: QImage, x: int, y: int) -> str:
@@ -56,14 +54,12 @@ def _hex(image: QImage, x: int, y: int) -> str:
     return f"#{colour.red():02x}{colour.green():02x}{colour.blue():02x}"
 
 
-def _title_strip(image: QImage) -> list[str]:
-    """Every pixel of the title strip, as #rrggbb strings."""
-    right = image.width() - STRIP_LEFT
-    return [
-        _hex(image, x, y)
-        for y in range(STRIP_TOP, min(STRIP_TOP + STRIP_HEIGHT, image.height()))
-        for x in range(STRIP_LEFT, max(STRIP_LEFT, right))
-    ]
+def _title_strip(replayer: GuiReplayer) -> list[str]:
+    """Every pixel of the title as the window shows it, as #rrggbb strings."""
+    title = replayer.title_label
+    place = QRect(title.mapTo(replayer, QPoint(0, 0)), title.size())
+    image = replayer.grab(place).toImage()
+    return [_hex(image, x, y) for y in range(image.height()) for x in range(image.width())]
 
 
 def _ground_and_ink(strip: list[str]) -> tuple[str, str]:
@@ -106,19 +102,21 @@ def make_replayer(qtbot, importer, fresh_db, legacy_config, tmp_path):
 
 
 @pytest.mark.parametrize("theme", THEMES)
-def test_the_canvas_title_is_readable_on_its_own_ground(themed, make_replayer, theme) -> None:
-    """Measured off the rendered canvas: the title ink clears the floor on its ground."""
+def test_the_title_is_readable_on_its_own_ground(themed, make_replayer, theme) -> None:
+    """Measured off the rendered window: the title ink clears the floor on its ground."""
     themed.set_qt_material_theme(theme, QApplication.instance())
     replayer = make_replayer()
     replayer.resize(1400, 900)
-    replayer.canvas.repaint()
+    replayer.show()
 
-    image = replayer.canvas.grab().toImage()
-    ground, ink = _ground_and_ink(_title_strip(image))
+    assert "PokerStars" in replayer.title_label.full_text(), "the title measured is the hand's"
+    strip = _title_strip(replayer)
+    ground, ink = _ground_and_ink(strip)
+    assert strip.count(ground) > len(strip) / 2, "a title on its ground, not artwork"
     measured = color_contrast.contrast_ratio(ink, ground)
 
     assert measured >= CONTRAST_MIN, (
-        f"{theme}: the canvas title ink {ink} is {measured:.2f}:1 on the ground {ground} it is "
+        f"{theme}: the title ink {ink} is {measured:.2f}:1 on the ground {ground} it is "
         f"painted on, under the {CONTRAST_MIN}:1 floor -- the title is not readable"
     )
 

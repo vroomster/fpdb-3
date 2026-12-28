@@ -140,6 +140,27 @@ def player_detailed_report_queries(db_server: str) -> dict[str, str]:
                         ,100.0*(sum(cast(hp.street1CBDone as SIGNED)) + sum(cast(hp.street2CBDone as SIGNED)) + sum(cast(hp.street3CBDone as SIGNED)) + sum(cast(hp.street4CBDone as SIGNED)))
                                    / (sum(cast(hp.street1CBChance as SIGNED))+ sum(cast(hp.street2CBChance as SIGNED))+ sum(cast(hp.street3CBChance as SIGNED))+ sum(cast(hp.street4CBChance as SIGNED)))
                                                                                                 AS conbet
+                        /* the counts behind the rates, to add groups up */
+                        ,sum(cast(hp.street0VPI as SIGNED))
+                            AS vpipdone
+                        ,sum(cast(hp.street0VPIChance as SIGNED))
+                            AS vpipchance
+                        ,sum(cast(hp.street0Aggr as SIGNED))
+                            AS pfrdone
+                        ,sum(cast(hp.street0AggrChance as SIGNED))
+                            AS pfrchance
+                        ,sum(cast(hp.street0_3Bdone as SIGNED))
+                            AS pf3done
+                        ,sum(cast(hp.street0_3Bchance as SIGNED))
+                            AS pf3chance
+                        ,sum(cast(hp.street1Aggr as SIGNED)) + sum(cast(hp.street2Aggr as SIGNED)) + sum(cast(hp.street3Aggr as SIGNED)) + sum(cast(hp.street4Aggr as SIGNED))
+                            AS aggdone
+                        ,sum(cast(hp.street1Calls as SIGNED)) + sum(cast(hp.street2Calls as SIGNED)) + sum(cast(hp.street3Calls as SIGNED)) + sum(cast(hp.street4Calls as SIGNED))
+                            AS aggcalls
+                        ,sum(cast(hp.street1CBDone as SIGNED)) + sum(cast(hp.street2CBDone as SIGNED)) + sum(cast(hp.street3CBDone as SIGNED)) + sum(cast(hp.street4CBDone as SIGNED))
+                            AS cbdone
+                        ,sum(cast(hp.street1CBChance as SIGNED)) + sum(cast(hp.street2CBChance as SIGNED)) + sum(cast(hp.street3CBChance as SIGNED)) + sum(cast(hp.street4CBChance as SIGNED))
+                            AS cbchance
                         ,sum(hp.totalProfit)/100.0                                              AS net
                         ,sum(hp.allInEV)/100.0                                                   AS evnet
                         ,100.0*avg(hp.allInEV/(gt.bigBlind+0.0))                                AS evbbper100
@@ -341,6 +362,27 @@ def player_detailed_report_queries(db_server: str) -> dict[str, str]:
                          100.0*(sum(cast(hp.street1CBDone as <signed>integer)) + sum(cast(hp.street2CBDone as <signed>integer)) + sum(cast(hp.street3CBDone as <signed>integer)) + sum(cast(hp.street4CBDone as <signed>integer)))
                                    / (sum(cast(hp.street1CBChance as <signed>integer))+ sum(cast(hp.street2CBChance as <signed>integer))+ sum(cast(hp.street3CBChance as <signed>integer))+ sum(cast(hp.street4CBChance as <signed>integer)))
                         end                                                                     AS conbet
+                        /* the counts behind the rates, to add groups up */
+                        ,sum(cast(hp.street0VPI as <signed>integer))
+                            AS vpipdone
+                        ,sum(cast(hp.street0VPIChance as <signed>integer))
+                            AS vpipchance
+                        ,sum(cast(hp.street0Aggr as <signed>integer))
+                            AS pfrdone
+                        ,sum(cast(hp.street0AggrChance as <signed>integer))
+                            AS pfrchance
+                        ,sum(cast(hp.street0_3Bdone as <signed>integer))
+                            AS pf3done
+                        ,sum(cast(hp.street0_3Bchance as <signed>integer))
+                            AS pf3chance
+                        ,sum(cast(hp.street1Aggr as <signed>integer)) + sum(cast(hp.street2Aggr as <signed>integer)) + sum(cast(hp.street3Aggr as <signed>integer)) + sum(cast(hp.street4Aggr as <signed>integer))
+                            AS aggdone
+                        ,sum(cast(hp.street1Calls as <signed>integer)) + sum(cast(hp.street2Calls as <signed>integer)) + sum(cast(hp.street3Calls as <signed>integer)) + sum(cast(hp.street4Calls as <signed>integer))
+                            AS aggcalls
+                        ,sum(cast(hp.street1CBDone as <signed>integer)) + sum(cast(hp.street2CBDone as <signed>integer)) + sum(cast(hp.street3CBDone as <signed>integer)) + sum(cast(hp.street4CBDone as <signed>integer))
+                            AS cbdone
+                        ,sum(cast(hp.street1CBChance as <signed>integer)) + sum(cast(hp.street2CBChance as <signed>integer)) + sum(cast(hp.street3CBChance as <signed>integer)) + sum(cast(hp.street4CBChance as <signed>integer))
+                            AS cbchance
                         ,sum(hp.totalProfit)/100.0                                              AS net
                         ,sum(hp.allInEV)/100.0                                                   AS evnet
                         ,100.0*avg(hp.allInEV/(gt.bigBlind+0.0))                                AS evbbper100
@@ -533,6 +575,27 @@ def player_detailed_report_queries(db_server: str) -> dict[str, str]:
                         ,100.0*(sum(cast(hp.street1CBDone as <signed>integer)) + sum(cast(hp.street2CBDone as <signed>integer)) + sum(cast(hp.street3CBDone as <signed>integer)) + sum(cast(hp.street4CBDone as <signed>integer)))
                                    / (sum(cast(hp.street1CBChance as <signed>integer))+ sum(cast(hp.street2CBChance as <signed>integer))+ sum(cast(hp.street3CBChance as <signed>integer))+ sum(cast(hp.street4CBChance as <signed>integer)))
                                                                                                 AS conbet
+                        /* the counts behind the rates, to add groups up */
+                        ,sum(cast(hp.street0VPI as <signed>integer))
+                            AS vpipdone
+                        ,sum(cast(hp.street0VPIChance as <signed>integer))
+                            AS vpipchance
+                        ,sum(cast(hp.street0Aggr as <signed>integer))
+                            AS pfrdone
+                        ,sum(cast(hp.street0AggrChance as <signed>integer))
+                            AS pfrchance
+                        ,sum(cast(hp.street0_3Bdone as <signed>integer))
+                            AS pf3done
+                        ,sum(cast(hp.street0_3Bchance as <signed>integer))
+                            AS pf3chance
+                        ,sum(cast(hp.street1Aggr as <signed>integer)) + sum(cast(hp.street2Aggr as <signed>integer)) + sum(cast(hp.street3Aggr as <signed>integer)) + sum(cast(hp.street4Aggr as <signed>integer))
+                            AS aggdone
+                        ,sum(cast(hp.street1Calls as <signed>integer)) + sum(cast(hp.street2Calls as <signed>integer)) + sum(cast(hp.street3Calls as <signed>integer)) + sum(cast(hp.street4Calls as <signed>integer))
+                            AS aggcalls
+                        ,sum(cast(hp.street1CBDone as <signed>integer)) + sum(cast(hp.street2CBDone as <signed>integer)) + sum(cast(hp.street3CBDone as <signed>integer)) + sum(cast(hp.street4CBDone as <signed>integer))
+                            AS cbdone
+                        ,sum(cast(hp.street1CBChance as <signed>integer)) + sum(cast(hp.street2CBChance as <signed>integer)) + sum(cast(hp.street3CBChance as <signed>integer)) + sum(cast(hp.street4CBChance as <signed>integer))
+                            AS cbchance
                         ,sum(hp.totalProfit)/100.0                                              AS net
                         ,sum(hp.allInEV)/100.0                                                   AS evnet
                         ,100.0*avg(hp.allInEV/(gt.bigBlind+0.0))                                AS evbbper100

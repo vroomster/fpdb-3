@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QSplitter, QVBoxLayout, QWidget
 
 from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.localized_formats import format_number
-from fpdb_3_legacy.ring_stats.money import format_by_currency, net_totals, tone
+from fpdb_3_legacy.ring_stats.money import add_by_currency, format_by_currency, net_totals, single_currency, tone
 from fpdb_3_legacy.ring_stats.styles import get_theme_palette
 
 
@@ -233,6 +233,45 @@ class PositionalChartWidget(pg.PlotWidget):
         self.getAxis("bottom").setTicks([ticks])
 
 
+#: The seats before the button by table, from the cutoff back.
+SEATS_BEFORE_BUTTON = {
+    6: ("CO", "MP", "UTG"),
+    9: ("CO", "HJ", "MP+1", "MP", "UTG+1", "UTG"),
+}
+
+
+def _seat_code(key: str) -> str:
+    """The seat of a stored code: a name, or how many seats before the button it is."""
+    return {"S": "SB", "B": "BB", "9": "BB", "8": "BB", "0": "Btn"}.get(key, key)
+
+
+def _added_up(entries: list[dict]) -> dict:
+    """The entries of one seat as one: rates by hands, and money by currency."""
+    if len(entries) == 1:
+        return entries[0]
+    hands = sum(entry.get("n") or 0 for entry in entries)
+
+    def rate(name: str) -> float | None:
+        known = [entry for entry in entries if entry.get(name) is not None and entry.get("n")]
+        weight = sum(entry["n"] for entry in known)
+        return sum(entry[name] * entry["n"] for entry in known) / weight if weight else None
+
+    by_currency: dict[str, float] = {}
+    for entry in entries:
+        for currency, net in net_totals(entry).items():
+            add_by_currency(by_currency, currency, net)
+    currency = single_currency(by_currency)
+    return {
+        "n": hands,
+        "vpip": rate("vpip") or 0.0,
+        "pfr": rate("pfr") or 0.0,
+        "bb100": rate("bb100"),
+        "net": by_currency[currency] if currency is not None else None,
+        "currency": currency or "",
+        "net_by_currency": by_currency,
+    }
+
+
 class PositionalTab(QWidget):
     """Onglet d'analyse positionnelle."""
 
@@ -260,71 +299,27 @@ class PositionalTab(QWidget):
 
     def detect_table_size(self, position_stats: dict[str, dict]) -> int:
         """Détecte la taille de la table à partir des clés de position présentes dans les données."""
-        keys = list(position_stats.keys())
-
-        # Si on voit des clés de full ring
-        if any(k in keys for k in ("6", "7", "8", "9", "UTG+1", "MP+1", "HJ")):
+        keys = {_seat_code(key) for key in position_stats}
+        # A fourth seat before the button needs a table of seven or more.
+        if keys & {"4", "5", "6", "7", "UTG+1", "MP+1", "HJ"}:
             return 9
-
-        # Si on voit des clés de 6-max
-        if any(k in keys for k in ("3", "4", "5", "UTG", "MP", "CO")):
-            return 6
-
-        # S'il n'y a que SB/BB/Btn et 2 sièges max
-        if len(keys) <= 2:
-            return 2
-
-        return 6
+        # Heads-up the button is stored as the small blind: a button of its own is a larger table.
+        return 2 if keys and keys <= {"SB", "BB"} else 6
 
     def map_positions_to_layout(self, position_stats: dict[str, dict], table_size: int) -> dict[str, dict]:
-        """Mappe les clés de position de la base de données vers les positions physiques de la table."""
-        mapped = {}
+        """Mappe les clés de position de la base de données vers les positions physiques de la table.
 
-        if table_size == 2:
-            # Heads-Up
-            for k, val in position_stats.items():
-                if k in ("SB", "Btn", "0", "S"):
-                    mapped["SB"] = val
-                elif k in ("BB", "1", "B", "9", "8"):
-                    mapped["BB"] = val
-        elif table_size == 6:
-            # 6-Max
-            for k, val in position_stats.items():
-                if k in ("SB", "S"):
-                    mapped["SB"] = val
-                elif k in ("BB", "B", "9", "8", "4"):
-                    mapped["BB"] = val
-                elif k == "3":
-                    mapped["UTG"] = val
-                elif k in ("2", "MP"):
-                    mapped["MP"] = val
-                elif k in ("1", "CO"):
-                    mapped["CO"] = val
-                elif k in ("0", "Btn"):
-                    mapped["Btn"] = val
-        else:
-            # 9-Max
-            for k, val in position_stats.items():
-                if k in ("SB", "S"):
-                    mapped["SB"] = val
-                elif k in ("BB", "B", "9", "8"):
-                    mapped["BB"] = val
-                elif k == "7":
-                    mapped["UTG"] = val
-                elif k == "6":
-                    mapped["UTG+1"] = val
-                elif k == "5":
-                    mapped["MP"] = val
-                elif k == "4":
-                    mapped["MP+1"] = val
-                elif k in ("3", "HJ"):
-                    mapped["HJ"] = val
-                elif k in ("2", "CO"):
-                    mapped["CO"] = val
-                elif k in ("0", "Btn"):
-                    mapped["Btn"] = val
-
-        return mapped
+        The seats before the button are stored as their distance to it: 1 is the cutoff, 2
+        the hijack and so on. Every entry given lands on one seat; two on the same are added.
+        """
+        seats = SEATS_BEFORE_BUTTON[6 if table_size <= 6 else 9]
+        gathered: dict[str, list[dict]] = {}
+        for key, stats in position_stats.items():
+            code = _seat_code(key)
+            if code.isdigit():  # farther than the first seat drawn: a table of ten, say
+                code = seats[min(int(code), len(seats)) - 1]
+            gathered.setdefault(code, []).append(stats)
+        return {seat: _added_up(entries) for seat, entries in gathered.items()}
 
     def update_position_data(self, position_stats: dict[str, dict]) -> None:
         """Met à jour les composants avec de nouvelles statistiques de position."""

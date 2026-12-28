@@ -181,3 +181,29 @@ def test_a_sort_does_not_follow_the_hand_a_page_opened_on(viewer) -> None:
 
     viewer.view.pressed.emit(viewer.view.currentIndex())
     assert viewer._annotation_selection() == _shown(viewer)[:1]
+
+
+def test_hands_queried_by_date_are_not_read_seat_by_seat_to_order_them(viewer) -> None:
+    """The tab opens on the latest hands: the database orders them, whatever their number."""
+    latest_first = [1007, 1003, 1005]  # an order the ids do not give
+    cursor = viewer.db.get_cursor.return_value
+    cursor.fetchall.return_value = [(hand_id, "2026-12-01") for hand_id in latest_first]
+    viewer.db.sql.query = {
+        "handsInRangeSessionFilter": "select distinct h.id, h.startTime from Hands h where h.startTime <datetest>",
+        "handViewerSortRows": "select 1",
+        "placeholder": "?",
+    }
+    viewer.filters.replace_placeholders_with_filter_values.side_effect = lambda query: query
+    viewer._sort_column, viewer._sort_descending = "Date", True
+    viewer.sort_reads.clear()
+
+    ids = viewer.get_hand_ids_from_date_range("start", "end")
+    assert cursor.execute.call_args.args[0].endswith("ORDER BY h.startTime DESC, h.id")
+    assert viewer.reload_hands(ids)
+    assert _shown(viewer) == latest_first
+    assert not viewer.sort_reads
+
+    # Hands another screen sends come in no order: their dates are read.
+    assert viewer.reload_hands([1003, 1005, 1007], external_hand_selection=True)
+    assert viewer.sort_reads == [3]
+    assert _shown(viewer) == [1007, 1005, 1003]

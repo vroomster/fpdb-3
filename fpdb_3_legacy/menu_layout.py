@@ -118,6 +118,9 @@ def menu_layout() -> tuple[Menu, ...]:
                     "dia_database_config",
                     tip=N_("Add, edit, test and select the database (SQLite / PostgreSQL / MySQL)"),
                 ),
+                MenuItem(
+                    N_("Close Screen"), "close_current_screen", "Ctrl+W", N_("Close the screen on show"), separator_before=True
+                ),
                 MenuItem(N_("Quit"), "quit", "Ctrl+Q", N_("Quit the program"), separator_before=True),
             ),
         ),

@@ -215,6 +215,32 @@ class _WeightedMean:
         return self._total / self._weight if self._weight else None
 
 
+class _Rate:
+    """A rate over the report's rows, from its own counts: the times it was done over the chances to.
+
+    Where the query does not give the counts, the mean by hands stands in for it.
+    """
+
+    def __init__(self, colnames: list, name: str, done: str, chance: str, scale: float = 100.0) -> None:
+        self._counts = (colnames.index(done), colnames.index(chance)) if {done, chance} <= set(colnames) else None
+        self._scale = scale
+        self._done = self._chance = 0.0
+        self._mean = _WeightedMean(colnames, name)
+
+    def add(self, row: Any, hands: int) -> None:
+        if self._counts is None:
+            self._mean.add(row, hands)
+            return
+        done, chance = self._counts
+        self._done += float(row[done] or 0)
+        self._chance += float(row[chance] or 0)
+
+    def value(self) -> float | None:
+        if self._counts is None:
+            return self._mean.value()
+        return self._scale * self._done / self._chance if self._chance else None
+
+
 class RingStatsController(QObject):
     """Contrôleur centralisant l'accès aux données et leur formatage."""
 
@@ -379,8 +405,13 @@ class RingStatsController(QObject):
         self._run_query("profit", sql_profit, self._on_profit_query_finished)
 
         # 6. The sessions these hands make, for the dashboard's list of the latest ones
-        sql_sessions = self._get_refined_sql_sessions(playerids, limits, seats, dates, games, currencies, filter_widget)
-        self._run_query("sessions", sql_sessions, self._on_sessions_query_finished)
+        if "allplayers" in groups:
+            self.sessions_ready.emit([])  # a session is one player's: the others have none to list
+        else:
+            sql_sessions = self._get_refined_sql_sessions(
+                playerids, limits, seats, dates, games, currencies, filter_widget
+            )
+            self._run_query("sessions", sql_sessions, self._on_sessions_query_finished)
 
         # The player and site lookups above ran on the tab's own connection, and
         # a read opens a transaction like anything else. The workers use their
@@ -706,23 +737,19 @@ class RingStatsController(QObject):
         """Calcule les KPIs totaux du joueur en agrégeant les lignes de résultats."""
         hands_idx = colnames.index("n") if "n" in colnames else -1
         net_idx = colnames.index("net") if "net" in colnames else -1
-        vpip_idx = colnames.index("vpip") if "vpip" in colnames else -1
-        pfr_idx = colnames.index("pfr") if "pfr" in colnames else -1
-        pf3_idx = colnames.index("pf3") if "pf3" in colnames else -1
-        agg_idx = colnames.index("aggfac") if "aggfac" in colnames else -1
         currency_idx = colnames.index("currency") if "currency" in colnames else -1
 
         total_hands = 0
         net_by_currency: dict[str, float] = {}
-        weighted_vpip = 0.0
-        weighted_pfr = 0.0
-        weighted_pf3 = 0.0
-        weighted_agg = 0.0
         # Rates on fewer chances than hands are weighted by the hands that gave them:
         # a showdown rate counts the hands that saw a flop, a won one those shown down.
         further = {
+            "vpip": _Rate(colnames, "vpip", "vpipdone", "vpipchance"),
+            "pfr": _Rate(colnames, "pfr", "pfrdone", "pfrchance"),
+            "pf3": _Rate(colnames, "pf3", "pf3done", "pf3chance"),
+            "aggfac": _Rate(colnames, "aggfac", "aggdone", "aggcalls", scale=1.0),
             "bb100": _WeightedMean(colnames, "bbper100"),
-            "cbet": _WeightedMean(colnames, "conbet"),
+            "cbet": _Rate(colnames, "conbet", "cbdone", "cbchance"),
             "wtsd": _WeightedMean(colnames, "wtsdwsf", share="saw_f"),
             "wmsd": _WeightedMean(colnames, "wmsd", share="sawsd"),
         }
@@ -737,12 +764,6 @@ class RingStatsController(QObject):
             if net_idx != -1:
                 add_by_currency(net_by_currency, row[currency_idx] if currency_idx != -1 else None, row[net_idx])
 
-            # Agrégation pondérée par le nombre de mains
-            weighted_vpip += (float(row[vpip_idx]) if vpip_idx != -1 and row[vpip_idx] is not None and row[vpip_idx] != -999 else 0.0) * h
-            weighted_pfr += (float(row[pfr_idx]) if pfr_idx != -1 and row[pfr_idx] is not None and row[pfr_idx] != -999 else 0.0) * h
-            weighted_pf3 += (float(row[pf3_idx]) if pf3_idx != -1 and row[pf3_idx] is not None and row[pf3_idx] != -999 else 0.0) * h
-            weighted_agg += (float(row[agg_idx]) if agg_idx != -1 and row[agg_idx] is not None and row[agg_idx] != -999 else 0.0) * h
-
         # Dollars and euros are never added: a profile spanning rooms of both currencies
         # used to show their sum labelled EUR. ``net`` is the total only where there is a
         # single currency; ``net_by_currency`` always holds every one of them.
@@ -751,10 +772,6 @@ class RingStatsController(QObject):
             "hands": total_hands,
             "net": net_by_currency[currency] if currency is not None else None,
             "net_by_currency": net_by_currency,
-            "vpip": (weighted_vpip / total_hands) if total_hands > 0 else 0.0,
-            "pfr": (weighted_pfr / total_hands) if total_hands > 0 else 0.0,
-            "pf3": (weighted_pf3 / total_hands) if total_hands > 0 else 0.0,
-            "aggfac": (weighted_agg / total_hands) if total_hands > 0 else 0.0,
             "currency": currency or "",
             **{name: mean.value() for name, mean in further.items()},
         }

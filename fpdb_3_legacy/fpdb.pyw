@@ -109,7 +109,7 @@ from fpdb_3_legacy.hud_options_panel import HudOptionsDialog
 from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.L10n import set_locale_translation
 from fpdb_3_legacy.main_thread_gc import install_main_thread_gc
-from fpdb_3_legacy.nav_sidebar import NavSidebar, entry_for_tab
+from fpdb_3_legacy.nav_sidebar import NavSidebar, entry_for_tab, report_for_tab
 from fpdb_3_legacy.ui_instrumentation import TabOpenProfiler, perf_level
 
 np = import_module("numpy")
@@ -1511,14 +1511,20 @@ class fpdb(QMainWindow):
             return False
 
     def reload_config(self) -> None:
-        """Reloads the configuration with dynamic reload support."""
-        if len(self.nb_tab_names) == 1:
-            reopen = entry_for_tab(self.nb_tab_names[0])
-            if reopen is not None:
-                # The first screen is a report, which holds the settings it was opened
-                # with: it is closed for the reload and opened again on the new ones.
-                self.close_tab(0)
-                QTimer.singleShot(0, self, lambda: self._show_screen(reopen))
+        """Reloads the configuration with dynamic reload support.
+
+        A report holds the settings it was opened with, so the open ones are closed and the
+        one on show is opened again on the new settings. An import screen stays as it is: it
+        may be running. Any other screen holds work of its own, and the reload waits.
+        """
+        index = self.nb.currentIndex()
+        shown = self.nb_tab_names[index] if 0 <= index < len(self.nb_tab_names) else ""
+        reports = [name for name in self.nb_tab_names if report_for_tab(name) is not None]
+        others = [name for name in self.nb_tab_names if name not in reports and not self._stays_open_on_reload(name)]
+        if not others or len(self.nb_tab_names) == 1:
+            # The one on show last, so that no other report is shown, and loaded, in between.
+            for name in sorted(reports, key=lambda name: name == shown):
+                self.close_tab(self.nb_tab_names.index(name))
             # Try dynamic reloading via ConfigurationManager
             config_manager = ConfigurationManager()
 
@@ -1537,6 +1543,9 @@ class fpdb(QMainWindow):
                 for thread in self.threads:
                     if hasattr(thread, "config"):
                         thread.config = self.config
+
+                if shown in reports:
+                    self._show_screen(report_for_tab(shown))
 
                 if "No changes detected" in message:
                     self.info_box("Configuration", message)
@@ -1565,8 +1574,21 @@ class fpdb(QMainWindow):
                 sys.exit()
         else:
             self.warning_box(
-                "The updated preferences have not been loaded because windows are open. Restart fpdb to load them.",
+                "The updated preferences have not been loaded because windows are open. "
+                "Close them (File > Close Screen) and save the preferences again, or restart fpdb.",
             )
+
+    @staticmethod
+    def _stays_open_on_reload(name: str) -> bool:
+        """The import screens, which may be running, and the help, which has no settings."""
+        entry = entry_for_tab(name)
+        return name in ("Help", _("Help")) or (entry is not None and entry.tab in ("HUD", "Bulk Import"))
+
+    def close_current_screen(self, _widget=None, _data=None) -> None:
+        """Close the screen on show; the sidebar's screens have no close button while the tabs are hidden."""
+        index = self.nb.currentIndex()
+        if index >= 0:
+            self.close_tab(index)
 
     def process_close_messages(self) -> None:
         # check for close messages

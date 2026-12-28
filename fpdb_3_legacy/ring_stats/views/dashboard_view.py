@@ -183,7 +183,7 @@ class DashboardTab(QScrollArea):
         middle.addLayout(self._curve(), 3)
         middle.addLayout(self._seats_and_style(), 2)
         layout.addLayout(middle, 1)
-        layout.addLayout(self._recent_sessions())
+        layout.addWidget(self._recent_sessions())
 
     def resizeEvent(self, event) -> None:  # noqa: N802  # pylint: disable=invalid-name  # Qt override
         """Put the seats under the curve when there is no room for them beside it."""
@@ -269,13 +269,16 @@ class DashboardTab(QScrollArea):
         side.addStretch(1)
         return side
 
-    def _recent_sessions(self) -> QVBoxLayout:
-        recent = QVBoxLayout()
+    def _recent_sessions(self) -> QWidget:
+        self.sessions_section = QWidget()
+        recent = QVBoxLayout(self.sessions_section)
+        recent.setContentsMargins(0, 0, 0, 0)
         recent.setSpacing(6)
         recent.addWidget(_heading(_("Recent sessions")))
         self.sessions_table = PlainTable([_("Started"), _("Length"), _("Hands"), _("Net"), "bb/100"])
         recent.addWidget(self.sessions_table)
-        return recent
+        self.sessions_section.hide()  # until there are sessions to list
+        return self.sessions_section
 
     def update_data(self, summary_stats: dict, profits: list[float]) -> None:
         """Fill the key numbers and draw the profit curve."""
@@ -300,7 +303,7 @@ class DashboardTab(QScrollArea):
         self.card_wtsd.set_value(_percent(summary_stats.get("wtsd")))
         self.card_wmsd.set_value(_percent(summary_stats.get("wmsd")))
 
-        self.style_bar.set_values(summary_stats.get("vpip", 0.0), summary_stats.get("pfr", 0.0))
+        self.style_bar.set_values(summary_stats.get("vpip") or 0.0, summary_stats.get("pfr") or 0.0)
         self.style_bar.setVisible(bool(summary_stats))
         self.canvas.plot_profit_data(profits, list(range(len(profits))))
         self.curve_key.setText(self.canvas.key())
@@ -341,6 +344,7 @@ class DashboardTab(QScrollArea):
                 ],
             )
         self.sessions_table.set_rows(rows)
+        self.sessions_section.setVisible(bool(rows))
 
     def refresh_theme(self, colors=None, theme_colors=None) -> None:
         """Redraw what is painted from the palette after a change of theme."""

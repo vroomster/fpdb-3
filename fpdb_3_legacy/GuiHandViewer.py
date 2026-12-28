@@ -417,6 +417,8 @@ class GuiHandViewer(QSplitter):
         self._opened_on: int | None = None
         self._sort_keys: dict[int, SortKeys] | None = None
         self._sort_keys_ids: frozenset[Any] = frozenset()
+        # The hands the last query gave by date, and whether the latest came first.
+        self._dated_ids: tuple[bool, list[Any]] | None = None
 
         self.pagerBox = QHBoxLayout()
         self.pagerBox.setSpacing(2)
@@ -676,6 +678,8 @@ class GuiHandViewer(QSplitter):
             if view is not None:
                 view.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
             return hand_ids
+        if column == "Date" and getattr(self, "_dated_ids", None) == (descending, hand_ids):
+            return hand_ids  # the query gave them in this order
         keys = self._sort_keys_for(hand_ids)
         if keys is None:
             return hand_ids
@@ -1116,6 +1120,12 @@ class GuiHandViewer(QSplitter):
         advanced_params = (*advanced_params, *favorite_params)
         if extra:
             q = q + " AND " + " AND ".join(extra)
+        # By date, the order the tab opens on, the database sorts: the other columns
+        # need every seat of every hand, which is long to read in a large database.
+        by_date = getattr(self, "_sort_column", None) == "Date"
+        descending = bool(getattr(self, "_sort_descending", False))
+        if by_date:
+            q = f"{q} ORDER BY h.startTime {'DESC' if descending else 'ASC'}, h.id"
         q = escape_literal_percent(q, placeholder)
 
         # Diagnostic: log the fully-assembled query and the active filter state so
@@ -1137,6 +1147,7 @@ class GuiHandViewer(QSplitter):
         else:
             c.execute(q)
         result = [r[0] for r in c.fetchall()]
+        self._dated_ids = (descending, result) if by_date else None
         self._last_hand_query_ok = True
         log.info("Load Hands matched %d hand(s) for dates %s..%s", len(result), start, end)
         return result
@@ -1878,8 +1889,7 @@ class GuiHandViewer(QSplitter):
         hand_id = self._selected_hand_id()
         if hand_id is None:
             return
-        listed = hand_id in self._bookmarked
-        if self.set_hand_review(hand_id, REVIEW_UNREVIEWED) if listed else self.toggle_favorite(hand_id):
+        if self.annotations.mark_to_review(hand_id):
             self.preview.set_to_review(self._review_status_of(hand_id) == REVIEW_UNREVIEWED)
 
     def _say_what_the_targets_carry(self) -> None:

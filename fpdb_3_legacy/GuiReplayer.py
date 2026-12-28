@@ -1381,6 +1381,12 @@ class GuiReplayer(QWidget):
         self.history_button.setToolTip(_("List the hand's actions and jump to one of them (A)"))
         self.history_button.setEnabled(False)
         self.history_button.triggered.connect(self.history_clicked)
+        # The tournament's prizes, to enter, correct or forget; the inspector asks for
+        # them only on an all-in it cannot price yet (#446).
+        self.payouts_action = self.moreOptionsMenu.addAction(_("Payouts..."))
+        self.payouts_action.setToolTip(_("Enter or change the prizes of this tournament"))
+        self.payouts_action.setEnabled(False)
+        self.payouts_action.triggered.connect(self.payouts_clicked)
         # Built each time it opens: loading a hand changes the selector with its
         # signals blocked, and the list itself is repopulated, so a menu filled
         # once would name a profile the HUD no longer uses.
@@ -2919,6 +2925,7 @@ class GuiReplayer(QWidget):
         self.cash_allin = None
         self.cash_allin_reason = ""
         self.shared_tourney_id = None
+        self.payouts_action.setEnabled(False)
         self.tourney_header = None
         self.replay_blind = None
         self._sync_bb_amounts_toggle()
@@ -2956,6 +2963,7 @@ class GuiReplayer(QWidget):
             self.hand_bounty = self._price_hand_bounty(hand)
             self.cash_allin, self.cash_allin_reason = self._price_cash_allin(hand)
             self.shared_tourney_id = self._hand_tourney_id(hand)
+            self.payouts_action.setEnabled(self.shared_tourney_id is not None)
             self.tourney_header = self._tourney_header(self.shared_tourney_id)
             # Legacy hands without a hero seat: share them from the same point
             # of view the replayer shows, without writing it into the hand.

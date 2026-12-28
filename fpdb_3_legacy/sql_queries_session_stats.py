@@ -16,7 +16,7 @@ def session_stats_queries(db_server: str) -> dict[str, str]:
              INNER JOIN Sites s       on  (s.Id = gt.siteId)
              INNER JOIN Players p     on  (p.Id = hp.playerId)
             WHERE hp.playerId in <player_test>
-             AND  date_format(h.startTime, '%Y-%m-%d') <datestest>
+             AND  h.startTime <datestest>
              AND  gt.type LIKE 'ring'
              <limit_test>
              <game_test>

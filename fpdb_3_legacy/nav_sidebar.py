@@ -78,6 +78,10 @@ NAVIGATION: tuple[NavGroup, ...] = (
 )
 
 
+#: The groups whose screens only show what is stored.
+REPORT_GROUPS = ("Cash", "Tournaments")
+
+
 def base_tab_name(tab: str) -> str:
     """The name a tab was opened under: ``Graphs (2)`` is a second ``Graphs``."""
     return re.sub(r" \(\d+\)$", "", tab)
@@ -91,6 +95,19 @@ def entry_for_tab(tab: str) -> NavEntry | None:
             if wanted in (entry.tab, _(entry.tab)):
                 return entry
     return None
+
+
+def report_for_tab(tab: str) -> NavEntry | None:
+    """The entry of a report opened from the sidebar, which can be closed and opened again.
+
+    None for a second copy of a report, which holds hands of its own, for the study
+    screens, which hold unsaved work, and for the import screens, which may be running.
+    """
+    entry = entry_for_tab(tab)
+    if entry is None or tab != base_tab_name(tab):
+        return None
+    reports = (group for group in NAVIGATION if group.title in REPORT_GROUPS)
+    return entry if any(entry in group.entries for group in reports) else None
 
 
 class NavSidebar(QFrame):

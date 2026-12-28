@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from PySide6.QtCore import QCoreApplication, Qt
@@ -13,6 +14,8 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QLabel, QVBoxL
 
 from fpdb_3_legacy import date_presets, looks, nav_sidebar
 from fpdb_3_legacy.session_analytics import build_sessions
+
+# pylint: disable=protected-access  # the controller's own steps
 
 pytestmark = pytest.mark.qt
 
@@ -224,6 +227,116 @@ def test_showdown_rates_count_only_the_hands_that_got_there() -> None:
     mean.add((-999, 0.0), 500)  # none: no chance to win one
     assert mean.value() == pytest.approx(87.5)
     assert _WeightedMean(names, "missing").value() is None
+
+
+def test_a_rate_adds_up_its_own_counts_not_the_hands() -> None:
+    """One continuation bet in one chance and none in nine is 10%, however many hands each took."""
+    from fpdb_3_legacy.ring_stats.controller import RingStatsController
+
+    names = ["n", "conbet", "cbdone", "cbchance", "aggfac", "aggdone", "aggcalls", "pf3", "pf3done", "pf3chance"]
+    rows = [(50, 100.0, 1, 1, 3.0, 3, 1, -999, 0, 0), (50, 0.0, 0, 9, 1.0, 9, 9, -999, None, None)]
+    stats = RingStatsController._calculate_dashboard_kpis(object(), rows, names)
+    assert stats["cbet"] == pytest.approx(10.0)
+    assert stats["aggfac"] == pytest.approx(1.2)
+    assert stats["pf3"] is None  # never a chance to
+    assert stats["vpip"] is None
+
+
+def test_the_report_gives_the_counts_behind_its_rates() -> None:
+    from fpdb_3_legacy.sql_queries_player_detailed import player_detailed_report_queries
+
+    for server in ("mysql", "postgresql", "sqlite"):
+        query = player_detailed_report_queries(server)["playerDetailedStats"]
+        for count in ("vpip", "pfr", "pf3", "cb"):
+            assert f"AS {count}done\n" in query, (server, count)
+            assert f"AS {count}chance\n" in query, (server, count)
+        assert "AS aggcalls\n" in query, server
+
+
+def _seat(hands: int, bb100: float = 0.0) -> dict[str, Any]:
+    return {"n": hands, "vpip": 20.0, "pfr": 10.0, "bb100": bb100, "net_by_currency": {"USD": 1.0}}
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [
+        # Every code setPositions stores counts back from the button: 1 is the cutoff.
+        ({"0": 1, "1": 2, "2": 3, "3": 4, "S": 5, "B": 6}, {"Btn": 1, "CO": 2, "MP": 3, "UTG": 4, "SB": 5, "BB": 6}),
+        (
+            {"Btn": 1, "1": 2, "2": 3, "3": 4, "4": 5, "5": 6, "6": 7, "7": 8, "SB": 9, "BB": 10},
+            {"Btn": 1, "CO": 2, "HJ": 3, "MP+1": 4, "MP": 5, "UTG+1": 6, "UTG": 15, "SB": 9, "BB": 10},
+        ),
+        ({"SB": 3, "BB": 4}, {"SB": 3, "BB": 4}),
+        ({"SB": 3, "Btn": 4}, {"SB": 3, "Btn": 4}),  # a table of three or more, not heads-up
+        ({"BB": 3, "1": 4}, {"BB": 3, "CO": 4}),
+    ],
+)
+def test_every_hand_is_listed_once_under_its_seat(qtbot, stored, shown) -> None:
+    from fpdb_3_legacy.ring_stats.views.dashboard_view import POSITION_ORDER
+    from fpdb_3_legacy.ring_stats.views.positional_view import PositionalTab
+
+    tab = PositionalTab()
+    qtbot.addWidget(tab)
+    tab.update_position_data({code: _seat(hands) for code, hands in stored.items()})
+    assert {seat: stats["n"] for seat, stats in tab.seat_stats.items()} == shown
+    assert set(tab.seat_stats) <= set(POSITION_ORDER)
+
+
+def test_two_codes_on_one_seat_are_added_by_hands(qtbot) -> None:
+    from fpdb_3_legacy.ring_stats.views.positional_view import PositionalTab
+
+    tab = PositionalTab()
+    qtbot.addWidget(tab)
+    tab.update_position_data({"6": _seat(10, 30.0), "7": _seat(20, 0.0)})
+    assert tab.seat_stats["UTG"]["bb100"] == pytest.approx(10.0)
+    assert tab.seat_stats["UTG"]["net_by_currency"] == {"USD": 2.0}
+
+
+def test_all_players_list_no_sessions(qtbot) -> None:
+    """The sessions are the chosen player's: beside everyone's results they are not shown."""
+    from fpdb_3_legacy.ring_stats.controller import RingStatsController
+    from fpdb_3_legacy.ring_stats.views.dashboard_view import DashboardTab
+
+    tab = DashboardTab()
+    qtbot.addWidget(tab)
+    tab.update_sessions(build_sessions([(1, 1_700_000_000, 100, 0, 100, "USD")]))
+    assert not tab.sessions_section.isHidden()
+
+    controller = RingStatsController(MagicMock(), MagicMock(), MagicMock(), async_mode=False)
+    controller.sessions_ready.connect(tab.update_sessions)
+    queries: list[str] = []
+    controller._run_query = lambda name, _sql, _callback: queries.append(name)
+    controller._get_refined_sql = controller._get_refined_sql_profit = lambda *_args, **_kwargs: ""
+    controller._get_refined_sql_sessions = lambda *_args, **_kwargs: ""
+    filters = MagicMock()
+    filters.getSites.return_value = {"PokerStars": True}
+    filters.getLimits.return_value = ["100nl"]
+    filters.get_selected_players.return_value = [("PokerStars", 7)]
+    filters.getGroups.return_value = ["allplayers"]
+    controller.refresh_all(filters)
+    assert "sessions" not in queries
+    assert tab.sessions_section.isHidden()
+
+    filters.getGroups.return_value = []
+    controller.refresh_all(filters)
+    assert "sessions" in queries
+
+
+def test_session_dates_are_compared_as_times_on_every_server() -> None:
+    """The bounds carry a time: a date written as text sorts before the first day's (MySQL)."""
+    from fpdb_3_legacy.sql_queries_session_stats import session_stats_queries
+
+    for server in ("mysql", "postgresql", "sqlite"):
+        assert "h.startTime <datestest>" in session_stats_queries(server)["sessionStats"], server
+
+
+def test_the_style_bar_does_not_call_a_check_a_fold(qtbot) -> None:
+    from fpdb_3_legacy.ring_stats.views.widgets import StyleBar
+
+    bar = StyleBar()
+    qtbot.addWidget(bar)
+    bar.set_values(0.0, 0.0)
+    assert "Folds and checks&nbsp;100%" in bar.text.text()
 
 
 # -- the hand beside the list --------------------------------------------------
