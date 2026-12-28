@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 from PySide6.QtCore import QCoreApplication, Qt
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from fpdb_3_legacy import date_presets, looks, nav_sidebar
 from fpdb_3_legacy.session_analytics import build_sessions
@@ -180,6 +180,43 @@ def test_an_edit_loads_the_report_and_a_look_does_not(fields) -> None:
     assert len(fields.loads) == 1
 
 
+def test_the_fields_open_after_an_import_has_built_the_controls_again(fields, qtbot) -> None:
+    """What a field's popup hides belongs to the panel, which an import replaces piece by piece."""
+    row, filters = fields.row, fields.filters
+    filters.criterion_rows["games"] = filters.cbGames["nl"]
+    row.open(row.fields["games"])
+    assert filters.heroList.isHidden()
+    row.popup.close()
+    assert not filters.heroList.isHidden()
+
+    row.open(row.fields["games"])  # once more, and the import comes while it is open
+    with qtbot.waitSignal(filters.heroList.destroyed):
+        filters.heroList.deleteLater()
+    filters.heroList = QComboBox(filters)
+    row.popup.close()
+    row.open_panel()
+    assert row.popup.isVisible()
+
+
+def test_a_choice_made_in_a_window_of_its_own_loads_the_report(fields) -> None:
+    from fpdb_3_legacy.filter_fields import CHOICE_PROPERTY
+
+    button = QPushButton("Choose hands", fields.filters)
+    fields.row.open_panel()
+    button.setProperty(CHOICE_PROPERTY, "AA")
+    fields.row.edited_in_a_window()  # the panel is still open: it loads once it closes
+    _settle()
+    assert not fields.loads
+    fields.row.popup.close()
+    _settle()
+    assert len(fields.loads) == 1
+
+    button.setProperty(CHOICE_PROPERTY, "KK")
+    fields.row.edited_in_a_window()  # the window took the panel's place
+    _settle()
+    assert len(fields.loads) == 2
+
+
 def test_picking_a_player_loads_at_once(fields) -> None:
     from PySide6.QtWidgets import QMenu
 
@@ -251,6 +288,40 @@ def test_the_report_gives_the_counts_behind_its_rates() -> None:
             assert f"AS {count}done\n" in query, (server, count)
             assert f"AS {count}chance\n" in query, (server, count)
         assert "AS aggcalls\n" in query, server
+
+
+def test_unknown_stakes_have_no_win_rate_and_dilute_none() -> None:
+    from fpdb_3_legacy.ring_stats.controller import RingStatsController
+
+    names = ["n", "plposition", "bbper100", "bbhands"]
+    rows = [(10, "0", 20.0, 10), (10, "0", None, 0), (5, "1", None, 0), (8, "2", 6.0, 2), (2, "2", 0.0, 2)]
+    seats = RingStatsController._aggregate_positions(rows, names)
+    assert seats["Btn"]["bb100"] == pytest.approx(20.0)
+    assert seats["Btn"]["n"] == 20
+    assert seats["1"]["bb100"] is None
+    assert seats["2"]["bb100"] == pytest.approx(3.0)
+    assert RingStatsController._calculate_dashboard_kpis(object(), rows[:2], names)["bb100"] == pytest.approx(20.0)
+
+
+def test_a_new_selection_never_stands_beside_the_seats_of_the_last(qtbot) -> None:
+    """The seats and sessions are cleared when a load starts: their queries may fail."""
+    from fpdb_3_legacy.ring_stats.controller import RingStatsController
+
+    controller = RingStatsController(MagicMock(), MagicMock(), MagicMock(), async_mode=False)
+    seen: list[Any] = []
+    controller.position_data_ready.connect(lambda seats: seen.append(("seats", seats)))
+    controller.sessions_ready.connect(lambda sessions: seen.append(("sessions", sessions)))
+    controller._run_query = lambda name, _sql, _callback: seen.append(name)
+    controller._get_refined_sql = controller._get_refined_sql_profit = lambda *_args, **_kwargs: ""
+    controller._get_refined_sql_sessions = lambda *_args, **_kwargs: ""
+    filters = MagicMock()
+    filters.getSites.return_value = {"PokerStars": True}
+    filters.getLimits.return_value = ["100nl"]
+    filters.get_selected_players.return_value = [("PokerStars", 7)]
+    filters.getGroups.return_value = []
+    controller.refresh_all(filters)
+    assert seen[:2] == [("seats", {}), ("sessions", [])]
+    assert {"positions", "sessions", "summary"} <= {entry for entry in seen if isinstance(entry, str)}
 
 
 def _seat(hands: int, bb100: float = 0.0) -> dict[str, Any]:
@@ -447,6 +518,26 @@ def test_a_hand_opens_on_its_result_and_steps_back_to_its_start(pane, qtbot) -> 
     assert not pane.back_button.isEnabled()
     qtbot.mouseClick(pane.next_button, Qt.MouseButton.LeftButton)
     assert "Hero: raises" in table.described() and "Pot $4.50" in table.described()
+
+
+def test_the_result_counts_a_pooled_ante_as_the_stored_profit_does(pane) -> None:
+    from decimal import Decimal
+
+    hand = _played_hand()
+    hand.net_collected = {"Hero": Decimal(-100)}
+    hand.pot.common = {"Hero": Decimal(10)}
+    pane.show_hand(hand, "Hero", str, hand_id=5)
+    assert any(label.text() == "Lost $110.00" for label in pane.findChildren(QLabel))
+    assert pane.hand_id == 5
+
+    hand.splashWinnings = {"Hero": 2.5}
+    pane.show_hand(hand, "Hero", str)
+    assert any(label.text() == "Lost $107.50" for label in pane.findChildren(QLabel))
+    hand.pot.stp = Decimal(3)  # already in the pot collected
+    pane.show_hand(hand, "Hero", str)
+    assert any(label.text() == "Lost $110.00" for label in pane.findChildren(QLabel))
+    pane.clear()
+    assert pane.hand_id is None
 
 
 def test_clicking_an_action_puts_it_on_the_table_and_marks_it(pane, qtbot) -> None:

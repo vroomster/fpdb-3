@@ -207,3 +207,53 @@ def test_hands_queried_by_date_are_not_read_seat_by_seat_to_order_them(viewer) -
     assert viewer.reload_hands([1003, 1005, 1007], external_hand_selection=True)
     assert viewer.sort_reads == [3]
     assert _shown(viewer) == [1007, 1005, 1003]
+
+
+def test_the_buttons_act_on_the_hand_beside_the_list_not_the_current_row(viewer, monkeypatch) -> None:
+    """Ctrl+Down moves the current row without selecting it: the pane keeps its hand."""
+    from PySide6.QtCore import QItemSelectionModel
+
+    monkeypatch.setattr(viewer.preview, "show_hand", lambda *_args, hand_id, **_kwargs: _show(viewer, hand_id))
+    for hand_id in _shown(viewer)[:2]:
+        viewer.hands[hand_id] = SimpleNamespace(hero="Hero")
+    viewer.view.clearSelection()
+    viewer.view.selectRow(0)
+    shown = viewer.preview.hand_id
+    assert shown == _shown(viewer)[0]
+    viewer.view.selectionModel().setCurrentIndex(
+        viewer.filterModel.index(1, 0), QItemSelectionModel.SelectionFlag.NoUpdate
+    )
+    marked: list[int] = []
+    played: list[int] = []
+    monkeypatch.setattr(viewer.annotations, "mark_to_review", lambda hand_id: marked.append(hand_id) or False)
+    monkeypatch.setattr(viewer, "open_in_replayer", played.append)
+    viewer.preview.reviewRequested.emit()
+    viewer.preview.replayRequested.emit()
+    assert (marked, played) == ([shown], [shown])
+
+
+def _show(widget, hand_id: int) -> None:
+    widget.preview.hand_id = hand_id
+
+
+def test_the_first_load_leaves_no_transaction_open(viewer, monkeypatch) -> None:
+    viewer._has_loaded_hand_query = False
+    monkeypatch.setattr(viewer, "isVisible", lambda: True)
+    monkeypatch.setattr(viewer, "loadHands", MagicMock(side_effect=RuntimeError))
+    with pytest.raises(RuntimeError):
+        viewer._load_first_hands()
+    viewer.filters.end_read_transaction.assert_called_once_with()
+
+
+def test_choosing_starting_hands_reads_the_list_again(viewer, monkeypatch) -> None:
+    from PySide6.QtWidgets import QDialog
+
+    chosen = {"AA"}
+    picker = MagicMock()
+    picker.return_value.exec.return_value = QDialog.DialogCode.Accepted
+    picker.return_value.selected_hands.side_effect = lambda: set(chosen)
+    monkeypatch.setattr("fpdb_3_legacy.GuiHandViewer.StartingHandPickerDialog", picker)
+    viewer.active_filters = MagicMock()
+    viewer._choose_starting_hands()
+    viewer._choose_starting_hands()  # the same hands: nothing to read
+    viewer.active_filters.fields.edited_in_a_window.assert_called_once_with()

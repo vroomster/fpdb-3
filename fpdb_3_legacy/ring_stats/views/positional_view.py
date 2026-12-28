@@ -251,10 +251,12 @@ def _added_up(entries: list[dict]) -> dict:
         return entries[0]
     hands = sum(entry.get("n") or 0 for entry in entries)
 
-    def rate(name: str) -> float | None:
-        known = [entry for entry in entries if entry.get(name) is not None and entry.get("n")]
-        weight = sum(entry["n"] for entry in known)
-        return sum(entry[name] * entry["n"] for entry in known) / weight if weight else None
+    def rate(name: str, count: str = "n") -> float | None:
+        known = [
+            (entry[name], entry.get(count, entry.get("n")) or 0) for entry in entries if entry.get(name) is not None
+        ]
+        weight = sum(of for _value, of in known)
+        return sum(value * of for value, of in known) / weight if weight else None
 
     by_currency: dict[str, float] = {}
     for entry in entries:
@@ -265,7 +267,7 @@ def _added_up(entries: list[dict]) -> dict:
         "n": hands,
         "vpip": rate("vpip") or 0.0,
         "pfr": rate("pfr") or 0.0,
-        "bb100": rate("bb100"),
+        "bb100": rate("bb100", "bb_hands"),
         "net": by_currency[currency] if currency is not None else None,
         "currency": currency or "",
         "net_by_currency": by_currency,

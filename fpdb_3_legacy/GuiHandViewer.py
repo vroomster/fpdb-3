@@ -76,6 +76,7 @@ from fpdb_3_legacy.analytics_query import escape_literal_percent
 from fpdb_3_legacy.annotation_cell import FAVORITE_MARK
 from fpdb_3_legacy.cell_colors import set_muted, set_tint, set_tone
 from fpdb_3_legacy.config_gui import HAND_VIEWER_PAGE_SIZES
+from fpdb_3_legacy.filter_fields import CHOICE_PROPERTY
 from fpdb_3_legacy.hand_annotation_actions import AnnotationActions
 from fpdb_3_legacy.hand_annotation_metadata import shared_tag_ids
 from fpdb_3_legacy.hand_bookmark_batch_ui import add_batch_actions
@@ -313,7 +314,7 @@ class GuiHandViewer(QSplitter):
         self.view.setShowGrid(False)
         # The list, and the selected hand on a table beside it.
         self.preview = HandPreview(self.render_cards)
-        self.preview.replayRequested.connect(lambda: self.row_activated(self.view.currentIndex()))
+        self.preview.replayRequested.connect(lambda: self.open_in_replayer(self.preview.hand_id))
         self.preview.reviewRequested.connect(self._mark_shown_hand_to_review)
         self.results = ListAndHand(self.view, self.preview)
         self.report_layout.set_results(self.results)  # the stretch goes to the hands, not the bar (#1084)
@@ -833,8 +834,11 @@ class GuiHandViewer(QSplitter):
         if self._sort_column is None:
             self._sort_column, self._sort_descending = "Date", True
             self.view.horizontalHeader().setSortIndicator(self.colnum["Date"], Qt.SortOrder.DescendingOrder)
-        with gui_empty_state.automatic_load(self):
-            self.loadHands(None)
+        try:
+            with gui_empty_state.automatic_load(self):
+                self.loadHands(None)
+        finally:
+            self.filters.end_read_transaction()  # as the filters' own button does after its load
 
     def _build_advanced_filters(self) -> QGroupBox:
         group = QGroupBox(_("Advanced review filters"))
@@ -958,12 +962,15 @@ class GuiHandViewer(QSplitter):
 
     def _choose_starting_hands(self) -> None:
         dialog = StartingHandPickerDialog(self._starting_hands, self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.selected_hands() != self._starting_hands:
             self._starting_hands = dialog.selected_hands()
+            self.startingHandButton.setProperty(CHOICE_PROPERTY, " ".join(sorted(self._starting_hands)))
             count = len(self._starting_hands)
             self.startingHandSummary.setText(
                 _("All starting hands") if not count else _("{} classes selected").format(count)
             )
+            if self.active_filters.fields is not None:
+                self.active_filters.fields.edited_in_a_window()
 
     @staticmethod
     def _optional_number(widget, cast):
@@ -1878,7 +1885,8 @@ class GuiHandViewer(QSplitter):
                 preview.clear()
                 return
             preview.show_hand(
-                hand, hero, self._format_position, to_review=self._review_status_of(hand_id) == REVIEW_UNREVIEWED
+                hand, hero, self._format_position, to_review=self._review_status_of(hand_id) == REVIEW_UNREVIEWED,
+                hand_id=hand_id,
             )
         except Exception:  # noqa: BLE001 - a hand that cannot be written out must not break the list
             log.exception("Could not show hand %s beside the list", hand_id)
@@ -1886,10 +1894,11 @@ class GuiHandViewer(QSplitter):
 
     def _mark_shown_hand_to_review(self) -> None:
         """Put the hand on the list to review: a favorite is on it until marked reviewed."""
-        hand_id = self._selected_hand_id()
+        hand_id = self.preview.hand_id
         if hand_id is None:
             return
-        if self.annotations.mark_to_review(hand_id):
+        # Marking can read the list again, which then shows another hand.
+        if self.annotations.mark_to_review(hand_id) and self.preview.hand_id == hand_id:
             self.preview.set_to_review(self._review_status_of(hand_id) == REVIEW_UNREVIEWED)
 
     def _say_what_the_targets_carry(self) -> None:
@@ -2302,8 +2311,12 @@ class GuiHandViewer(QSplitter):
         return card_filter.get(abbr, False)
 
     def row_activated(self, index) -> None:
+        self.open_in_replayer(index.sibling(index.row(), self.colnum["HandId"]).data())
+
+    def open_in_replayer(self, hand_id: Any) -> None:
+        """Play the hand in the replayer, among the hands of the list."""
         try:
-            hand_id = int(index.sibling(index.row(), self.colnum["HandId"]).data())
+            hand_id = int(hand_id)
             # Every loaded hand, not the bounded cache: the replayer rebuilds each
             # hand from the database, so its Up/Down reach hands the cache forgot.
             # In the order the table shows them, so Up/Down follow the sort (#941).

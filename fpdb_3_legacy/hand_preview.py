@@ -9,6 +9,7 @@ HUD and its figures, is one button away.
 from __future__ import annotations
 
 from collections.abc import Callable
+from decimal import Decimal
 from html import escape
 from typing import Any
 
@@ -182,6 +183,20 @@ class _ActionLine(QFrame):
         super().mouseReleaseEvent(event)
 
 
+def _result(hand: Any, player: str) -> Any:
+    """What the hand brought or cost ``player``, as the stored profit counts it.
+
+    ``net_collected`` leaves out what went in with no bet: a pooled ante, and the splash
+    money of the hands whose pot does not hold it.
+    """
+    pot = getattr(hand, "pot", None)
+    net = hand.net_collected.get(player, 0) - (getattr(pot, "common", None) or {}).get(player, 0)
+    splash = (getattr(hand, "splashWinnings", None) or {}).get(player, 0)
+    if splash and not getattr(pot, "stp", 0):
+        net += Decimal(str(splash))
+    return net
+
+
 class HandPreview(QFrame):
     """The pane beside the list: the hand's result, its table, its actions, and what to do with it."""
 
@@ -319,15 +334,29 @@ class HandPreview(QFrame):
     def _empty(self) -> None:
         self.play(False)
         self._hand = None
+        self.hand_id = None
         self._lines = []
         self.table.set_steps(None)
         _clear(self._head_layout)
         _clear(self._body)
 
-    def show_hand(self, hand: Any, hero: str, position_name: Callable[[Any], str], *, to_review: bool = False) -> None:
-        """Show ``hand`` as ``hero`` played it: its result on the table, its actions beside."""
+    def show_hand(
+        self,
+        hand: Any,
+        hero: str,
+        position_name: Callable[[Any], str],
+        *,
+        to_review: bool = False,
+        hand_id: int | None = None,
+    ) -> None:
+        """Show ``hand`` as ``hero`` played it: its result on the table, its actions beside.
+
+        ``hand_id`` is its stored id, which the pane's buttons act on: the list's current
+        row can move on without the selection the pane follows.
+        """
         self._empty()
         self._hand = hand
+        self.hand_id = hand_id
         steps = self._steps(hand, hero)
         self._title(hand, hero, steps)
         if steps is None:  # the cards are then only written out
@@ -413,7 +442,7 @@ class HandPreview(QFrame):
     def _title(self, hand: Any, hero: str, steps: HandSteps | None) -> None:
         if not getattr(hand, "net_collected", None):
             hand.calculate_net_collected()
-        net = hand.net_collected.get(hero, 0)
+        net = _result(hand, hero)
         folded = steps is not None and hero in steps.states[-1].players and steps.states[-1].players[hero].folded
         words = (
             _("Won {amount}") if net > 0 else _("Lost {amount}") if net < 0 else _("Folded") if folded else _("Even")

@@ -394,8 +394,7 @@ class fpdb(QMainWindow):
             # Reload only when the write persisted: a failed save keeps the
             # edits in memory for a retry, and reloading the unchanged file
             # would discard them (#752).
-            if self.save_config():
-                self.reload_config()
+            self.save_and_reload_config()
 
     def dia_auto_note_rules(self, widget, data=None) -> None:
         """Open the automatic-note rule configuration dialog."""
@@ -508,8 +507,7 @@ class fpdb(QMainWindow):
             from fpdb_3_legacy import pt4hud
 
             summary = pt4hud.import_to_config(path, self.config)
-            if self.save_config():
-                self.reload_config()
+            self.save_and_reload_config()
         except Exception as e:
             log.exception("Failed to import .pt4hud")
             QMessageBox.critical(self, "Import failed", f"Could not import {path}:\n{e}")
@@ -748,8 +746,7 @@ class fpdb(QMainWindow):
                 pending_changes = config_manager.check_pending_changes(self.config)
                 config_manager._pending_changes = pending_changes
 
-            if self.save_config():
-                self.reload_config()
+            self.save_and_reload_config()
 
     def update_site_stats(self, checkboxes) -> None:
         """Update the statistics label."""
@@ -1474,8 +1471,7 @@ class fpdb(QMainWindow):
                 pending_changes = config_manager.check_pending_changes(self.config)
                 config_manager._pending_changes = pending_changes
 
-            if self.save_config():
-                self.reload_config()
+            self.save_and_reload_config()
 
     # The following methods are now managed by ModernSitePreferences
     # but are kept for compatibility with other part of code
@@ -1510,18 +1506,33 @@ class fpdb(QMainWindow):
             self.warning_box(f"Could not save the configuration to {self.config.file}:\n{e}")
             return False
 
-    def reload_config(self) -> None:
+    def _config_file_content(self) -> bytes | None:
+        try:
+            with open(self.config.file, "rb") as saved:
+                return saved.read()
+        except OSError:
+            return None
+
+    def save_and_reload_config(self) -> None:
+        """Save the preferences just edited and load them, leaving the screens alone if none changed."""
+        before = self._config_file_content()
+        if self.save_config():
+            after = self._config_file_content()
+            self.reload_config(unchanged=before is not None and before == after)
+
+    def reload_config(self, *, unchanged: bool = False) -> None:
         """Reloads the configuration with dynamic reload support.
 
         A report holds the settings it was opened with, so the open ones are closed and the
         one on show is opened again on the new settings. An import screen stays as it is: it
         may be running. Any other screen holds work of its own, and the reload waits.
+        With ``unchanged``, the file says what it said before: every screen stays.
         """
         index = self.nb.currentIndex()
         shown = self.nb_tab_names[index] if 0 <= index < len(self.nb_tab_names) else ""
-        reports = [name for name in self.nb_tab_names if report_for_tab(name) is not None]
+        reports = [name for name in self.nb_tab_names if report_for_tab(name) is not None and not unchanged]
         others = [name for name in self.nb_tab_names if name not in reports and not self._stays_open_on_reload(name)]
-        if not others or len(self.nb_tab_names) == 1:
+        if unchanged or not others or len(self.nb_tab_names) == 1:
             # The one on show last, so that no other report is shown, and loaded, in between.
             for name in sorted(reports, key=lambda name: name == shown):
                 self.close_tab(self.nb_tab_names.index(name))
@@ -1678,6 +1689,10 @@ class fpdb(QMainWindow):
         except Exception:  # noqa: BLE001 - a database without tables yet has no hands
             log.debug("Could not count the hands for the first screen", exc_info=True)
             hands = 0
+        finally:
+            if self.db is not None:
+                with contextlib.suppress(Exception):
+                    self.db.rollback()  # the count opened a transaction, on this connection for good
         if hands:
             self.tab_ring_player_stats(None)
         else:

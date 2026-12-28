@@ -45,7 +45,7 @@ class _Window:
         self.warnings.append(text)
 
 
-def _reload(names: list[str], qtbot, show: int | None = None) -> _Window:
+def _reload(names: list[str], qtbot, show: int | None = None, *, unchanged: bool = False) -> _Window:
     window = _Window(names)
     qtbot.addWidget(window.nb)
     if show is not None:
@@ -64,7 +64,7 @@ def _reload(names: list[str], qtbot, show: int | None = None) -> _Window:
     window._stays_open_on_reload = stays  # type: ignore[attr-defined]
     reload_config = _load_fpdb_method("reload_config")
     reload_config.__globals__.update(names_used)
-    reload_config(window)
+    reload_config(window, unchanged=unchanged)
     return window
 
 
@@ -108,3 +108,26 @@ def test_the_menu_closes_the_screen_on_show(qtbot) -> None:
     for _press in range(3):  # once more than there are screens
         close(window, None, None)
     assert window.closed == ["Hand Viewer", "Graphs"]
+
+
+def test_saving_the_same_preferences_leaves_every_screen(qtbot) -> None:
+    window = _reload(["Graphs", "Hand Viewer", "Session hands"], qtbot, unchanged=True)
+    assert (window.closed, window.opened, window.warnings) == ([], [], [])
+    assert window.config.file == "new", "the file is read all the same"
+
+
+@pytest.mark.parametrize(("written", "unchanged"), [("same", True), ("other", False)])
+def test_what_the_file_says_tells_whether_anything_changed(tmp_path, written, unchanged) -> None:
+    path = tmp_path / "HUD_config.xml"
+    path.write_text("same")
+    window = MagicMock(config=SimpleNamespace(file=str(path)))
+    content = _load_fpdb_method("_config_file_content")
+    window._config_file_content = lambda: content(window)
+    window.save_config.side_effect = lambda: bool(path.write_text(written))
+    _load_fpdb_method("save_and_reload_config")(window)
+    window.reload_config.assert_called_once_with(unchanged=unchanged)
+
+    window.reload_config.reset_mock()
+    window.save_config.side_effect = lambda: False
+    _load_fpdb_method("save_and_reload_config")(window)
+    window.reload_config.assert_not_called()

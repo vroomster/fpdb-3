@@ -141,6 +141,8 @@ def player_detailed_report_queries(db_server: str) -> dict[str, str]:
                                    / (sum(cast(hp.street1CBChance as SIGNED))+ sum(cast(hp.street2CBChance as SIGNED))+ sum(cast(hp.street3CBChance as SIGNED))+ sum(cast(hp.street4CBChance as SIGNED)))
                                                                                                 AS conbet
                         /* the counts behind the rates, to add groups up */
+                        ,sum(case when gt.bigBlind > 0 then 1 else 0 end)
+                            AS bbhands
                         ,sum(cast(hp.street0VPI as SIGNED))
                             AS vpipdone
                         ,sum(cast(hp.street0VPIChance as SIGNED))
@@ -363,6 +365,8 @@ def player_detailed_report_queries(db_server: str) -> dict[str, str]:
                                    / (sum(cast(hp.street1CBChance as <signed>integer))+ sum(cast(hp.street2CBChance as <signed>integer))+ sum(cast(hp.street3CBChance as <signed>integer))+ sum(cast(hp.street4CBChance as <signed>integer)))
                         end                                                                     AS conbet
                         /* the counts behind the rates, to add groups up */
+                        ,sum(case when gt.bigBlind > 0 then 1 else 0 end)
+                            AS bbhands
                         ,sum(cast(hp.street0VPI as <signed>integer))
                             AS vpipdone
                         ,sum(cast(hp.street0VPIChance as <signed>integer))
@@ -576,6 +580,8 @@ def player_detailed_report_queries(db_server: str) -> dict[str, str]:
                                    / (sum(cast(hp.street1CBChance as <signed>integer))+ sum(cast(hp.street2CBChance as <signed>integer))+ sum(cast(hp.street3CBChance as <signed>integer))+ sum(cast(hp.street4CBChance as <signed>integer)))
                                                                                                 AS conbet
                         /* the counts behind the rates, to add groups up */
+                        ,sum(case when gt.bigBlind > 0 then 1 else 0 end)
+                            AS bbhands
                         ,sum(cast(hp.street0VPI as <signed>integer))
                             AS vpipdone
                         ,sum(cast(hp.street0VPIChance as <signed>integer))

@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+import shiboken6
 from PySide6.QtCore import QObject, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QKeyEvent
 from PySide6.QtWidgets import (
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
+    QPushButton,
     QRadioButton,
     QSpinBox,
     QToolButton,
@@ -44,6 +46,8 @@ if TYPE_CHECKING:
 __all__ = ["FilterField", "FilterFields", "PanelPopup"]
 
 PANEL_WIDTH = 400
+#: Set on a button of the panel to the choice made in the window it opens.
+CHOICE_PROPERTY = "filterChoice"
 
 
 class FilterField(QToolButton):
@@ -119,7 +123,8 @@ class PanelPopup(QFrame):
 
     def _show_all(self) -> None:
         for widget in self._hidden:
-            widget.show()
+            if shiboken6.isValid(widget):  # an import with the popup open builds the controls again
+                widget.show()
         self._hidden = []
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802  # pylint: disable=invalid-name  # Qt override
@@ -130,6 +135,7 @@ class PanelPopup(QFrame):
 
     def hideEvent(self, event) -> None:  # noqa: N802  # pylint: disable=invalid-name  # Qt override
         super().hideEvent(event)
+        self._show_all()
         self.closed.emit()
 
 
@@ -311,6 +317,11 @@ class FilterFields(QObject):
             # Once the popup has left the screen: a load may open a window of its own.
             QTimer.singleShot(0, self, self._apply)
 
+    def edited_in_a_window(self) -> None:
+        """A choice was made in a window opened from the panel: load it, as closing the panel does."""
+        if self._before is None:  # the window took the popup's place, which then closed
+            QTimer.singleShot(0, self, self._apply)
+
     def _fingerprint(self) -> tuple[Any, ...]:
         """Every value set in the panel, whoever put the control there."""
         values: list[Any] = []
@@ -327,4 +338,6 @@ class FilterFields(QObject):
             for edit in self._content.findChildren(QLineEdit)
             if not isinstance(edit.parent(), (QSpinBox, QDateEdit, QComboBox)) and edit.objectName() != "optionSearch"
         )
+        # What a button's own window sets, where the button says it.
+        values.extend(button.property(CHOICE_PROPERTY) for button in self._content.findChildren(QPushButton))
         return tuple(values)

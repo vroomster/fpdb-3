@@ -180,6 +180,11 @@ class ActiveFilterBar(QWidget):
         self._title.setText(text)
         self._rebuild()
 
+    @property
+    def fields(self) -> FilterFields | None:
+        """The filters shown in the bar, or None beside a sidebar."""
+        return self._fields
+
     def set_fields(self, fields: FilterFields) -> None:
         """Show the filters themselves in the bar, each editable where it stands."""
         self._fields = fields

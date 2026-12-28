@@ -196,20 +196,27 @@ onlinehelp = {
 class _WeightedMean:
     """The mean of one column over the report's rows, by the hands each row speaks for."""
 
-    def __init__(self, colnames: list, name: str, share: str | None = None) -> None:
+    def __init__(self, colnames: list, name: str, share: str | None = None, hands: str | None = None) -> None:
         self._index = colnames.index(name) if name in colnames else -1
         self._share = colnames.index(share) if share is not None and share in colnames else -1
+        # The hands the rate was worked out on, where they are fewer than the row's.
+        self._hands = colnames.index(hands) if hands is not None and hands in colnames else -1
         self._total = 0.0
         self._weight = 0.0
 
     def add(self, row: Any, hands: int) -> None:
         if self._index == -1 or row[self._index] is None or row[self._index] == -999:
             return  # no chance to do it in this row, which is not a rate of zero
-        weight = float(hands)
+        weight = float(hands if self._hands == -1 else row[self._hands] or 0)
         if self._share != -1:
             weight *= float(row[self._share] or 0.0) / 100.0
         self._total += float(row[self._index]) * weight
         self._weight += weight
+
+    @property
+    def weight(self) -> float:
+        """The hands the mean speaks for."""
+        return self._weight
 
     def value(self) -> float | None:
         return self._total / self._weight if self._weight else None
@@ -368,6 +375,11 @@ class RingStatsController(QObject):
             self.no_data_found.emit(missing.value)
             return
 
+        # The seats and sessions come from queries of their own: until they answer, or if
+        # one fails, those of the previous selection must not stand beside the new summary.
+        self.position_data_ready.emit({})
+        self.sessions_ready.emit([])
+
         # Paramètres pour affiner les requêtes
         filter_params = (filter_widget, playerids, sitenos, limits, seats, groups, dates, games, currencies, num_hands)
 
@@ -405,9 +417,8 @@ class RingStatsController(QObject):
         self._run_query("profit", sql_profit, self._on_profit_query_finished)
 
         # 6. The sessions these hands make, for the dashboard's list of the latest ones
-        if "allplayers" in groups:
-            self.sessions_ready.emit([])  # a session is one player's: the others have none to list
-        else:
+        # (a session is one player's: beside everyone's results there are none to list)
+        if "allplayers" not in groups:
             sql_sessions = self._get_refined_sql_sessions(
                 playerids, limits, seats, dates, games, currencies, filter_widget
             )
@@ -617,7 +628,6 @@ class RingStatsController(QObject):
 
         vpip_idx, pfr_idx, net_idx = column("vpip"), column("pfr"), column("net")
         currency_idx, pos_idx, hands_idx = column("currency"), column("plposition"), column("n")
-        bb100_idx = column("bbper100")
         if pos_idx == -1:
             return {}
 
@@ -631,9 +641,9 @@ class RingStatsController(QObject):
             # mais uniformiser les blinds et le bouton.
             pos_label = {"S": "SB", "B": "BB", "9": "BB", "8": "BB", "0": "Btn"}.get(db_pos, db_pos)
             hands = int(row[hands_idx]) if hands_idx != -1 and row[hands_idx] is not None else 1
-            entry = totals.setdefault(pos_label, {"n": 0, "vpip_sum": 0.0, "pfr_sum": 0.0, "net_by_currency": {}, "bb100_sum": 0.0})
+            entry = totals.setdefault(pos_label, {"n": 0, "vpip_sum": 0.0, "pfr_sum": 0.0, "net_by_currency": {}, "bb100": _WeightedMean(colnames, "bbper100", hands="bbhands")})
             entry["n"] += hands
-            entry["bb100_sum"] += percent(row, bb100_idx) * hands
+            entry["bb100"].add(row, hands)
             entry["vpip_sum"] += percent(row, vpip_idx) * hands
             entry["pfr_sum"] += percent(row, pfr_idx) * hands
             if net_idx != -1:
@@ -648,7 +658,9 @@ class RingStatsController(QObject):
                 "n": hands,
                 "vpip": entry["vpip_sum"] / hands if hands else 0.0,
                 "pfr": entry["pfr_sum"] / hands if hands else 0.0,
-                "bb100": entry["bb100_sum"] / hands if hands and bb100_idx != -1 else None,
+                # None at stakes nobody knows, and the hands it speaks for, to add seats up.
+                "bb100": entry["bb100"].value(),
+                "bb_hands": entry["bb100"].weight,
                 # A single total only where it means something: one currency.
                 "net": by_currency[currency] if currency is not None else None,
                 "currency": currency or "",
@@ -748,7 +760,7 @@ class RingStatsController(QObject):
             "pfr": _Rate(colnames, "pfr", "pfrdone", "pfrchance"),
             "pf3": _Rate(colnames, "pf3", "pf3done", "pf3chance"),
             "aggfac": _Rate(colnames, "aggfac", "aggdone", "aggcalls", scale=1.0),
-            "bb100": _WeightedMean(colnames, "bbper100"),
+            "bb100": _WeightedMean(colnames, "bbper100", hands="bbhands"),
             "cbet": _Rate(colnames, "conbet", "cbdone", "cbchance"),
             "wtsd": _WeightedMean(colnames, "wtsdwsf", share="saw_f"),
             "wmsd": _WeightedMean(colnames, "wmsd", share="sawsd"),

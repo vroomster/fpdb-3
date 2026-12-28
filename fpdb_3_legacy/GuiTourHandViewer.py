@@ -222,7 +222,7 @@ class TourHandViewer(QSplitter):
         # The list, and the selected hand on a table beside it, as in the cash viewer.
         self.hands: dict[int, Any] = {}
         self.preview = HandPreview(self.render_cards)
-        self.preview.replayRequested.connect(lambda: self.row_activated(self.view.currentIndex()))
+        self.preview.replayRequested.connect(lambda: self.open_in_replayer(self.preview.hand_id))
         self.preview.reviewRequested.connect(self._mark_shown_hand_to_review)
         self.results = ListAndHand(self.view, self.preview)
         self.report_layout.set_results(self.results)  # the stretch goes to the hands, not the bar (#1084)
@@ -702,8 +702,12 @@ class TourHandViewer(QSplitter):
         return card_filter.get(abbr, False)
 
     def row_activated(self, index) -> None:
+        self.open_in_replayer(index.sibling(index.row(), self.colnum["HandId"]).data())
+
+    def open_in_replayer(self, hand_id: Any) -> None:
+        """Play the hand in the replayer, among the hands of the list."""
         try:
-            hand_id = int(index.sibling(index.row(), self.colnum["HandId"]).data())
+            hand_id = int(hand_id)
             # The rows as the table shows them: its sort and card filter, like the Hand Viewer (#941).
             handlist = self.displayed_hand_ids()
             hand_index = handlist.index(hand_id)
@@ -972,6 +976,7 @@ class TourHandViewer(QSplitter):
                 hero,
                 lambda position: POSITION_NAMES.get(str(position), str(position)),
                 to_review=self.annotations.review_status_of(hand_id) == REVIEW_UNREVIEWED,
+                hand_id=hand_id,
             )
         except Exception:  # noqa: BLE001 - a hand that cannot be shown must not break the list
             log.exception("Could not show hand %s beside the list", hand_id)
@@ -979,10 +984,11 @@ class TourHandViewer(QSplitter):
 
     def _mark_shown_hand_to_review(self) -> None:
         """Put the hand on the list to review: a favorite is on it until marked reviewed."""
-        hand_id = self._shown_hand_id()
+        hand_id = self.preview.hand_id
         if hand_id is None:
             return
-        if self.annotations.mark_to_review(hand_id):
+        # Marking can read the list again, which then shows another hand.
+        if self.annotations.mark_to_review(hand_id) and self.preview.hand_id == hand_id:
             self.preview.set_to_review(self.annotations.review_status_of(hand_id) == REVIEW_UNREVIEWED)
 
     def _say_what_the_targets_carry(self) -> None:
