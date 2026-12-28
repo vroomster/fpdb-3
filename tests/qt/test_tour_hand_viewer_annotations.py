@@ -345,7 +345,7 @@ def test_the_selected_hand_is_on_the_table_and_can_be_marked_to_review(viewer, q
     assert "Hero: wins $6.50" in viewer.preview.table.described()
     marked: list[int] = []
     with (
-        patch.object(viewer.annotations, "toggle_favorite", side_effect=lambda hand: marked.append(hand) or True),
+        patch.object(viewer.annotations, "mark_to_review", side_effect=lambda hand: marked.append(hand) or True),
         patch.object(viewer.annotations, "review_status_of", return_value="unreviewed"),
     ):
         qtbot.mouseClick(viewer.preview.review_button, Qt.MouseButton.LeftButton)
