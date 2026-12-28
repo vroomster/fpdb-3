@@ -2231,6 +2231,12 @@ class fpdb(QMainWindow):
             self.load_profile(create_db=True)
 
     def obtain_global_lock(self, source):
+        # The HUD reads the database on its own connection and, without Auto
+        # Import, holds no lock: maintenance must not start underneath it.
+        if any(isinstance(t, GuiAutoImport.GuiAutoImport) and t.hud_is_running() for t in self.threads):
+            log.info("Global lock not taken by %s: the HUD is running", source)
+            self.statusBar().showMessage(_("Turn off the HUD first."), 10000)
+            return False
         ret = self.lock.acquire(source=source)  # will return false if lock is already held
         if ret:
             log.info(f"Global lock taken by {source}")
@@ -2248,6 +2254,11 @@ class fpdb(QMainWindow):
 
         log.info("Performing application cleanup...")
         self.quitting = True
+
+        for thread in self.threads:
+            # The HUD is a process of its own and would outlive fpdb.
+            if isinstance(thread, GuiAutoImport.GuiAutoImport):
+                thread.stop_hud()
 
         if self.db is not None:
             if self.db.backend == self.db.MYSQL_INNODB:
@@ -2384,6 +2395,9 @@ class fpdb(QMainWindow):
             # Use the same signal as a manual start. Setting the desired state
             # also leaves an already running importer alone.
             new_aimp_thread.startButton.setChecked(True)
+            if new_aimp_thread.doAutoImportBool:
+                # --autoimport has always meant a session with its HUD.
+                new_aimp_thread.hudButton.setChecked(True)
 
     def tab_bulk_import(self, widget, data=None) -> None:
         """Opens a tab for bulk importing."""

@@ -43,6 +43,8 @@ def _idle_auto_import():
     tab.importtimer = None
     tab.doAutoImportBool = False
     tab.config_observer = None
+    tab.pipe_to_hud = None
+    tab._hud_timer = None
     return tab
 
 

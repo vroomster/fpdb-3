@@ -2492,7 +2492,7 @@ def test_stopping_cancels_an_attach_that_has_not_injected_yet() -> None:
         statusLabel=SimpleNamespace(setText=lambda _t: None),
         pipe_to_hud=None,
         intervalEntry=SimpleNamespace(setEnabled=lambda _v: None),
-        importOnlyCheck=SimpleNamespace(setEnabled=lambda _v: None),
+        _update_hud_status=lambda: None,
         startButton=SimpleNamespace(setEnabled=lambda _v: None),
         _on_swc_tap_attached=object(),
     )
@@ -2527,6 +2527,7 @@ def test_the_attach_is_cancelled_the_moment_stop_is_clicked() -> None:
         _cancel_swc_attach=lambda: order.append("cancel"),
         # The worker is still running, so Stop defers the whole finalizer.
         _stop_import_worker=lambda: order.append("wait for worker") or False,
+        _update_hud_status=lambda: None,
         _wait_for_import_worker_stop=lambda: order.append("finalize later"),
     )
 
@@ -2715,7 +2716,7 @@ def test_a_tailer_that_outlasts_the_stop_can_no_longer_import(monkeypatch) -> No
         statusLabel=SimpleNamespace(setText=lambda _t: None),
         pipe_to_hud=None,
         intervalEntry=SimpleNamespace(setEnabled=lambda _v: None),
-        importOnlyCheck=SimpleNamespace(setEnabled=lambda _v: None),
+        _update_hud_status=lambda: None,
         startButton=SimpleNamespace(setEnabled=lambda _v: None),
         _on_swc_native_hand_imported=object(),
     )

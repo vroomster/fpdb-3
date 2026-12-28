@@ -190,7 +190,7 @@ def test_stop_defers_cleanup_while_the_worker_is_still_running() -> None:
     gui.startButton = MagicMock()
     gui.startButton.isChecked.return_value = False
     gui.intervalEntry = MagicMock()
-    gui.importOnlyCheck = MagicMock()
+    gui.hudStatusLabel = MagicMock()
     gui.import_thread = MagicMock()
     gui.import_thread.isRunning.return_value = True
 
