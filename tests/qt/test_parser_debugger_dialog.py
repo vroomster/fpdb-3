@@ -344,7 +344,7 @@ def failures(monkeypatch, tmp_path):
 
     def hand(text, whole_file=None):
         context = {"converter": "C", "mode": "bulk", "hand_index": 1, "failure_type": "error", "message": ""}
-        return failed_hand(site="PokerStars", source=text, raw_text=text, whole_file=whole_file, **context)
+        return failed_hand(site="PokerStars.COM", source=text, raw_text=text, whole_file=whole_file, **context)
 
     queue = FailedHandRegistry(tmp_path / "queue.json")
     monkeypatch.setattr(queue, "_schedule_persist_locked", lambda: None)
@@ -383,7 +383,7 @@ def test_a_whole_file_is_replayed_from_the_file(failures, dialog) -> None:
     dialog.replay_failed_hand_button.click()
 
     assert dialog.loaded_path == STARS
-    assert dialog.site_combo.currentData() == "PokerStars"
+    assert dialog.site_combo.currentData() == "PokerStars.COM"
     assert dialog.report.hands
 
 

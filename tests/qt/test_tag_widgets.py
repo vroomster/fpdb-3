@@ -588,6 +588,20 @@ def test_an_empty_narrow_row_elides_its_message(qtbot) -> None:
     assert empty.toolTip() == "Aucun tag pour l'instant"
 
 
+def test_a_narrow_row_of_its_own_keeps_the_height_of_its_label(qtbot) -> None:
+    row = TagChipRow(empty_text="Aucun tag pour l'instant")
+    qtbot.addWidget(row)
+    row.show()
+    empty = row.findChild(QLabel, "tagEmpty")
+    assert empty is not None
+    empty.setMinimumHeight(47)  # what an enlarged font asks for
+
+    row.resize(80, 26)
+
+    qtbot.waitUntil(lambda: row.height() >= 47)
+    assert row.width() == 80
+
+
 def test_a_chip_names_its_tag_and_its_icon(qtbot) -> None:
     row = TagChipRow()
     qtbot.addWidget(row)
