@@ -32,8 +32,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QPushButton,
-    QScrollArea,
-    QSizePolicy,
     QSplitter,
     QTableView,
     QTableWidget,
@@ -45,10 +43,12 @@ from PySide6.QtWidgets import (
 from fpdb_3_legacy import Database, Filters, GuiHandViewer, gui_empty_state
 from fpdb_3_legacy import period_results as pr
 from fpdb_3_legacy.cell_colors import install_cell_colors, set_muted, set_tint
+from fpdb_3_legacy.filter_model.controller import ApplyRequest
 from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.localized_formats import _locale_copy, format_currency, format_date, format_number
 from fpdb_3_legacy.loggingFpdb import get_logger
 from fpdb_3_legacy.ring_stats.base import DbWorker
+from fpdb_3_legacy.tab_auto_load import AutoLoadedTab, TabAutoLoad
 from fpdb_3_legacy.table_export import install_table_export
 
 log = get_logger("results_calendar")
@@ -289,12 +289,13 @@ FILTERS_DISPLAY = {
     "SeatSep": False,
     "Dates": True,
     "Groups": False,
+    "Presets": True,
     "Button1": True,
     "Button2": False,
 }
 
 
-class ResultsCalendar(QSplitter):  # pylint: disable=too-many-instance-attributes
+class ResultsCalendar(AutoLoadedTab, QSplitter):  # pylint: disable=too-many-instance-attributes
     """The Results calendar tab."""
 
     def __init__(self, config: Any, querylist: Any, owner: Any, colors: dict[str, str]) -> None:
@@ -315,6 +316,8 @@ class ResultsCalendar(QSplitter):  # pylint: disable=too-many-instance-attribute
         self.filters = Filters.Filters(self.db, display=FILTERS_DISPLAY)
         self.filters.registerButton1Name(_("Refresh"))
         self.filters.registerButton1Callback(self.refresh)
+        self._auto_load = TabAutoLoad(self, self.refresh, "results-calendar")
+        self._quiet = False  # the load in progress was not asked for: it opens no notice
 
         self.granularity_box = QComboBox()
         self.unit_box = QComboBox()
@@ -332,11 +335,9 @@ class ResultsCalendar(QSplitter):  # pylint: disable=too-many-instance-attribute
         self.graph_box = QVBoxLayout(self.graph_frame)
         self.plot_widget: Any = None
 
-        scroll = QScrollArea()
-        scroll.setObjectName("filterSidebar")
-        scroll.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding)
-        scroll.setWidget(self.filters)
-        self.addWidget(scroll)
+        # The same filters as the other reports: a row above the results in the main window (#951).
+        self.addWidget(self.filters.build_sidebar())
+        self.active_filters = self.filters.create_active_bar(apply_button=1)
         self.addWidget(self._build_results_pane())
         self.setStretchFactor(0, 0)
         self.setStretchFactor(1, 1)
@@ -349,6 +350,7 @@ class ResultsCalendar(QSplitter):  # pylint: disable=too-many-instance-attribute
     def _build_results_pane(self) -> QWidget:
         pane = QWidget()
         layout = QVBoxLayout(pane)
+        layout.addWidget(self.active_filters)
 
         toolbar = QHBoxLayout()
         toolbar.addWidget(QLabel(_("Period:")))
@@ -363,6 +365,7 @@ class ResultsCalendar(QSplitter):  # pylint: disable=too-many-instance-attribute
         self.this_year_button.clicked.connect(self.select_this_year)
         toolbar.addWidget(self.this_year_button)
         toolbar.addWidget(QLabel(_("Unit:")))
+        self.unit_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         toolbar.addWidget(self.unit_box)
         toolbar.addStretch(1)
         toolbar.addWidget(self.status_label)
@@ -385,6 +388,7 @@ class ResultsCalendar(QSplitter):  # pylint: disable=too-many-instance-attribute
 
         self.graph_frame.setObjectName("graphSurface")
         self.graph_frame.setStyleSheet(f"background-color: {self.colors['background']}")
+        self.graph_frame.setMinimumHeight(240)  # the calendar would leave the curves a line's height
         vertical.addWidget(self.graph_frame)
         vertical.setStretchFactor(0, 1)
         vertical.setStretchFactor(1, 1)
@@ -431,7 +435,10 @@ class ResultsCalendar(QSplitter):  # pylint: disable=too-many-instance-attribute
 
     def shutdown_workers(self) -> None:
         """Forget a load still running, so it cannot touch a closed tab."""
+        request = self.filters.last_request
         self._invalidate_loader()
+        if request is not None:
+            self.filters.mark_cancelled(request)
 
     def _invalidate_loader(self) -> None:
         self._generation += 1
@@ -447,6 +454,8 @@ class ResultsCalendar(QSplitter):  # pylint: disable=too-many-instance-attribute
 
     def refresh(self, _checked: Any = None) -> None:
         """Load the hands of the filters' selection, off the GUI thread."""
+        request = self.filters.mark_applied()
+        self._quiet = gui_empty_state.is_automatic_load(self)
         playerids = [pid for _site, pid in self.filters.get_selected_players()]
         missing = gui_empty_state.missing_filter_reason(
             sites=self.filters.getSites(),
@@ -457,6 +466,8 @@ class ResultsCalendar(QSplitter):  # pylint: disable=too-many-instance-attribute
         )
         self._invalidate_loader()
         if missing is not None:
+            self.filters.mark_failed(request)
+            self.filters.clear_applied()
             self._show_nothing(missing)
             self.db.rollback()
             return
@@ -465,8 +476,8 @@ class ResultsCalendar(QSplitter):  # pylint: disable=too-many-instance-attribute
         names = self._player_names(playerids)
         loader = ResultsLoader(self.db, self.build_query(playerids), float(getattr(self.filters, "day_start", 0) or 0))
         self._loader = loader
-        loader.loaded.connect(lambda results: self._loaded(generation, results, names))
-        loader.error.connect(lambda message: self._failed(generation, message))
+        loader.loaded.connect(lambda results: self._loaded(generation, results, names, request))
+        loader.error.connect(lambda message: self._failed(generation, message, request))
         self.status_label.setText(_("Loading…"))
         loader.start()
 
@@ -476,28 +487,40 @@ class ResultsCalendar(QSplitter):  # pylint: disable=too-many-instance-attribute
         self.db.rollback()
         return {pid: name for pid, name in names.items() if name}
 
-    def _loaded(self, generation: int, results: pr.Results, names: dict[int, str] | None = None) -> None:
+    def _loaded(
+        self,
+        generation: int,
+        results: pr.Results,
+        names: dict[int, str] | None = None,
+        request: ApplyRequest | None = None,
+    ) -> None:
         if generation != self._generation:
             return  # superseded by a newer Refresh
         self._loader = None
         self.player_names = dict(names or {})
         self.status_label.clear()
+        if request is not None:
+            self.filters.mark_displayed(request)  # no hands is an answer too
         if results.hands:
             self.show_results(results)
         else:
             self._show_nothing()
 
-    def _failed(self, generation: int, message: str) -> None:
+    def _failed(self, generation: int, message: str, request: ApplyRequest | None = None) -> None:
         if generation != self._generation:
             return
         self._loader = None
         self.status_label.clear()
         log.error(f"Results calendar: {message}")
+        if request is not None:
+            self.filters.mark_failed(request)
+            self.filters.clear_applied()  # the results of the load before it are gone too
+        self.mark_stale()  # the query failed after refresh returned: load again on the next show (#943)
         self._show_nothing()
 
     def _show_nothing(self, reason: gui_empty_state.NoDataReason = gui_empty_state.NoDataReason.NO_ROWS) -> None:
         self.show_results(None)
-        gui_empty_state.show_no_data(self, reason, context="Results calendar", db=self.db)
+        gui_empty_state.show_no_data(self, reason, context="Results calendar", db=self.db, quiet=self._quiet)
 
     def build_query(self, playerids: list[int]) -> str:
         """The ``periodResultsHands`` query for ``playerids`` and the rest of the filters' selection."""

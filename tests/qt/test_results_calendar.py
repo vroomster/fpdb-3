@@ -244,6 +244,63 @@ def test_a_missing_filter_shows_no_data_without_loading(viewer) -> None:
     loader.assert_not_called()
 
 
+def _loadable_filters() -> MagicMock:
+    """Filters whose selection a load accepts."""
+    filters = MagicMock()
+    filters.getSites.return_value = {"PokerStars": True}
+    filters.getLimits.return_value = ["all"]
+    filters.getGames.return_value = ["holdem"]
+    filters.getCurrencies.return_value = ["USD"]
+    filters.get_selected_players.return_value = [("PokerStars", 8)]
+    filters.getDates.return_value = ("2026-01-01 00:00:00", "2026-12-31 23:59:59")
+    filters.get_limits_where_clause.return_value = ""
+    filters.getSeats.return_value = None
+    filters.day_start = 0.0
+    filters.display = {"Games": True}
+    return filters
+
+
+def test_the_filters_are_the_row_the_other_reports_have(qtbot, monkeypatch) -> None:
+    """In the main window no sidebar stands beside the calendar: its filters are fields above it."""
+    monkeypatch.setattr(results_module.Filters.Filters, "in_a_row", True)
+    db = MagicMock()
+    db.get_player_site_id.return_value = 2
+    config = MagicMock()
+    config.get_db_parameters.return_value = {"db-server": "sqlite", "db-backend": 4}
+    config.get_import_parameters.return_value = {}
+    config.get_default_paths.return_value = {}
+    with patch("fpdb_3_legacy.Database.Database", return_value=db):
+        page = results_module.ResultsCalendar(config, MagicMock(), MagicMock(threads=[]), colors=COLORS)
+    qtbot.addWidget(page)
+    page.show()
+
+    assert not page.widget(0).isVisible()
+    assert page.active_filters.isVisible()
+    assert {"period", "stakes"} <= set(page.active_filters._fields.fields)  # pylint: disable=protected-access
+
+
+def test_the_calendar_loads_itself_without_a_notice(viewer) -> None:
+    """Shown for the first time or after an import (#943); an empty answer opens no window then."""
+    viewer.sql.query = period_results_queries()
+    viewer.filters = _loadable_filters()
+    with patch.object(results_module, "ResultsLoader") as loader_class:
+        with results_module.gui_empty_state.automatic_load(viewer):
+            viewer.refresh()
+        loaded = loader_class.return_value.loaded.connect.call_args.args[0]
+        failed = loader_class.return_value.error.connect.call_args.args[0]
+    assert viewer._auto_load.stale  # pylint: disable=protected-access  # nothing has shown it yet
+    with patch.object(results_module.gui_empty_state, "show_no_data") as show_no_data:
+        loaded(pr.build_results([]))
+    assert show_no_data.call_args.kwargs["quiet"] is True
+    viewer.filters.mark_displayed.assert_called_once_with(viewer.filters.mark_applied.return_value)
+
+    viewer._auto_load.stale = False  # pylint: disable=protected-access
+    with patch.object(results_module.gui_empty_state, "show_no_data"):
+        failed("the database went away")
+    viewer.filters.mark_failed.assert_called_once()
+    assert viewer._auto_load.stale, "the next show tries again"  # pylint: disable=protected-access
+
+
 class SqliteOwner:
     """What ResultsLoader needs of a Database: a connection for its thread."""
 
@@ -285,17 +342,7 @@ def test_a_failed_load_reports_its_error(qtbot) -> None:
 
 def test_a_superseded_load_does_not_touch_the_tab(viewer) -> None:
     viewer.sql.query = period_results_queries()
-    viewer.filters = MagicMock()
-    viewer.filters.getSites.return_value = {"PokerStars": True}
-    viewer.filters.getLimits.return_value = ["all"]
-    viewer.filters.getGames.return_value = ["holdem"]
-    viewer.filters.getCurrencies.return_value = ["USD"]
-    viewer.filters.get_selected_players.return_value = [("PokerStars", 8)]
-    viewer.filters.getDates.return_value = ("2026-01-01 00:00:00", "2026-12-31 23:59:59")
-    viewer.filters.get_limits_where_clause.return_value = ""
-    viewer.filters.getSeats.return_value = None
-    viewer.filters.day_start = 0.0
-    viewer.filters.display = {"Games": True}
+    viewer.filters = _loadable_filters()
     with patch.object(results_module, "ResultsLoader") as loader_class:
         viewer.refresh()
         first_loaded = loader_class.return_value.loaded.connect.call_args.args[0]
