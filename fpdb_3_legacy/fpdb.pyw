@@ -2205,9 +2205,15 @@ class fpdb(QMainWindow):
 
     def obtain_global_lock(self, source):
         ret = self.lock.acquire(source=source)  # will return false if lock is already held
-        self._hud_blocks_maintenance = ret and not self._hold_off_hud()
-        if self._hud_blocks_maintenance:
-            log.info("Global lock given back by %s: a HUD is running", source)
+        self._maintenance_refusal = None
+        if ret:
+            try:
+                self._maintenance_refusal = self._hold_off_hud()
+            except BaseException:
+                self.lock.release()
+                raise
+        if self._maintenance_refusal is not None:
+            log.info("Global lock given back by %s: %s", source, self._maintenance_refusal)
             self.lock.release()
             return False
         if ret:
@@ -2219,29 +2225,31 @@ class fpdb(QMainWindow):
         # need to release it later:
         # self.lock.release()
 
-    def _hold_off_hud(self) -> bool:
-        """Take the single-HUD lock for the length of a maintenance action; False when a HUD runs.
+    def _hold_off_hud(self) -> str | None:
+        """Take the single-HUD lock for the length of a maintenance action, or say why it cannot be.
 
         A HUD reads the database on its own connection and, without Auto
         Import, nothing holds the global lock for it, here or in another fpdb.
         """
+        running = _("Database maintenance cannot run while the HUD is on. Turn off the HUD, then try again.")
         if any(isinstance(t, GuiAutoImport.GuiAutoImport) and t.hud_is_running() for t in self.threads):
             # Also while it is still starting, before it has the lock.
-            return False
+            return running
         try:
             self._hud_lock = interlocks.acquire_hud_instance_lock("fpdb database maintenance")
-        except interlocks.LockUndeterminedError:
-            # No HUD can start either while its lock cannot be tested.
-            log.warning("The single-HUD lock could not be tested; maintenance goes on", exc_info=True)
+        except (interlocks.LockUndeterminedError, OSError) as exc:
+            log.exception("The single-HUD lock could not be tested")
+            return _("Database maintenance cannot run: fpdb could not check whether a HUD is on.\n{reason}").format(
+                reason=exc,
+            )
         except interlocks.SingleInstanceError:
-            return False
-        return True
+            return running
+        return None
 
     def _warn_maintenance_unavailable(self) -> None:
         """Say why obtain_global_lock refused, and what to do about it."""
-        if self._hud_blocks_maintenance:
-            message = _("Database maintenance cannot run while the HUD is on. Turn off the HUD, then try again.")
-        else:
+        message = self._maintenance_refusal
+        if message is None:
             message = _(
                 "Cannot open Database Maintenance window because other windows have been opened."
                 " Re-start fpdb to use this option.",
@@ -2342,11 +2350,13 @@ class fpdb(QMainWindow):
         return True
 
     def release_global_lock(self) -> None:
-        if self._hud_lock is not None:
-            self._hud_lock.release()
-            self._hud_lock = None
-        self.lock.release()
-        self.lockTakenBy = None
+        hud_lock, self._hud_lock = self._hud_lock, None
+        try:
+            if hud_lock is not None:
+                hud_lock.release()
+        finally:
+            self.lock.release()
+            self.lockTakenBy = None
         log.info("Global lock released.")
 
     def refresh_after_import(self, *, data_changed: bool = True) -> None:
@@ -2936,7 +2946,7 @@ class fpdb(QMainWindow):
         set_locale_translation()
         self.lock = interlocks.InterProcessLock(name="fpdb_global_lock")
         self._hud_lock: Any = None  # held with the global lock during maintenance
-        self._hud_blocks_maintenance = False
+        self._maintenance_refusal: str | None = None
         self.config = None
         self.db = None
         self.status_bar: Any = None

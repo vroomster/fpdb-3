@@ -51,8 +51,8 @@ def test_cli_constructor_does_not_raise():
     """cli=True must build a headless importer instead of raising."""
     gui = _make_gui(_make_settings(MagicMock()), _make_config())
     assert gui.cli is True
-    # Imported hands are fed to the HUD over ZMQ, exactly like the GUI.
-    gui.importer.setCallHud.assert_called_with(True)
+    # No HUD is known to be this one's yet, exactly like the GUI.
+    gui.importer.setCallHud.assert_called_with(False)
     gui.importer.setMode.assert_called_with("auto")
 
 
@@ -482,6 +482,7 @@ def test_run_headless_launches_and_stops_hud():
     gui.updatePaths = MagicMock()
 
     fake_hud = MagicMock()
+    fake_hud.poll.return_value = None
 
     def fake_launch():
         gui.pipe_to_hud = fake_hud
@@ -566,3 +567,29 @@ def test_update_paths_never_watches_an_import_only_room(tmp_path):
 
     assert watched.call_args_list == [call(str(winamax_hands), monitor=True, site=("Winamax", "hh"))]
     assert [entry.args[0] for entry in config.get_default_paths.call_args_list] == ["Winamax"]
+
+
+def test_run_headless_sends_hands_only_to_its_own_hud(monkeypatch):
+    """Another fpdb's HUD would look the hand ids up in its own database."""
+    from fpdb_3_legacy import GuiAutoImport
+
+    gui = _make_gui(_make_settings(MagicMock()), _make_config())
+    process = MagicMock(pid=1)
+    process.poll.return_value = None
+    gui._launch_hud = MagicMock(side_effect=lambda: setattr(gui, "pipe_to_hud", process))
+    note = {"text": "session='another'"}
+    monkeypatch.setattr(GuiAutoImport, "read_lock_owner", lambda *_a: note["text"])
+    sent_to_hud = []
+    gui.importer.runUpdated.side_effect = lambda: sent_to_hud.append(gui.importer.setCallHud.call_args.args[0])
+
+    def next_cycle(_seconds):
+        if len(sent_to_hud) == 1:
+            note["text"] = f"session={GuiAutoImport.session_id()!r}"
+        elif len(sent_to_hud) == 2:
+            process.poll.return_value = 3
+        else:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(GuiAutoImport.time, "sleep", next_cycle)
+    assert gui.run_headless(interval=1) == 0
+    assert sent_to_hud == [False, True, False]

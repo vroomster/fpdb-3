@@ -97,9 +97,9 @@ HUD_QUIT_WAIT_SECONDS = 8
 # find the single-HUD lock and the socket port free.
 HUD_EXIT_WAIT_SECONDS = 2
 
-# A HUD still alive after this long owns the single-HUD lock even if it could
-# not leave its note there: one that is refused the lock exits at once.
-HUD_READY_FALLBACK_SECONDS = 15
+# How long a HUD may take to own the single-HUD lock before the user is told
+# that it gets no hands.
+HUD_READY_WARNING_SECONDS = 15
 
 # The one room with no hand history files, and so the only one the native
 # capture has anything to do for.
@@ -108,6 +108,21 @@ SWC_SITE_NAME = "SealsWithClubs"
 
 def to_raw(string) -> str:
     return rf"{string}"
+
+
+def discard_hud_queue(importer: Any, db_write_lock: threading.Lock) -> None:
+    """Drop the hands still queued for a HUD that is gone.
+
+    The import worker sends through the same socket while it holds the lock, so
+    a stop that finds it busy leaves this to the worker, which calls it after
+    giving the lock back.
+    """
+    if getattr(importer, "callHud", True) or not db_write_lock.acquire(blocking=False):
+        return
+    try:
+        importer.close_hud_sender()
+    finally:
+        db_write_lock.release()
 
 
 class AutoImportThread(QThread):
@@ -158,6 +173,7 @@ class AutoImportThread(QThread):
         finally:
             if lock is not None:
                 lock.release()
+                discard_hud_queue(self.importer, lock)
 
 
 def _hand_snapshot_fingerprint(hand: dict) -> str:
@@ -593,6 +609,7 @@ class GuiAutoImport(QWidget):
         self.pipe_to_hud: subprocess.Popen[Any] | None = None
         self._hud_timer: QTimer | None = None
         self._hud_ready = False
+        self._hud_late = False
         self._hud_launched_at = 0.0
         self._hud_previous_owner: str | None = None
         # When the HUD was asked to quit, None while it was not.
@@ -603,9 +620,8 @@ class GuiAutoImport(QWidget):
 
         self.importer = Importer.Importer(self, self.settings, self.config, self.sql)
 
-        # Nothing listens for hand ids until the HUD is on (see hudClicked);
-        # headless mode has no such control and starts its HUD itself.
-        self.importer.setCallHud(cli)
+        # Hands are sent only to a HUD known to be this one's (see _check_hud_process).
+        self.importer.setCallHud(False)
         self.importer.setQuiet(False)
         self.importer.setHandCount(0)
         self.importer.setMode("auto")
@@ -1318,7 +1334,7 @@ class GuiAutoImport(QWidget):
             config_file = getattr(self.config, "file", None)
             self.settings["cl_options"] = ["-c", str(config_file)] if config_file else []
             try:
-                self._launch_hud()
+                self._start_hud_process()
                 log.info("HUD launched.")
             except (OSError, ValueError):
                 # A missing HUD must not stop imports; log and carry on headless.
@@ -1327,6 +1343,7 @@ class GuiAutoImport(QWidget):
         try:
             self.updatePaths()
             while True:
+                self._check_hud_process()
                 try:
                     self.importer.autoSummaryGrab()
                     self.importer.runUpdated()
@@ -1521,23 +1538,33 @@ class GuiAutoImport(QWidget):
             return
         if self.pipe_to_hud is not None:
             return
-        # A HUD that was killed leaves its note on the lock behind.
-        self._hud_previous_owner = read_lock_owner()
         try:
-            self._launch_hud()
+            self._start_hud_process()
         except Exception:
             error_msg = f"GuiAutoImport Error opening pipe: {traceback.format_exc()}"
             log.warning(error_msg)
             self.addText(f"\n*** {error_msg}", "error")
             self._hud_ended()
             return
-        self._hud_ready = False
-        self._hud_launched_at = time.monotonic()
         self._hud_timer = QTimer(self)
         self._hud_timer.timeout.connect(self._check_hud_process)
         self._hud_timer.start(HUD_POLL_MS)
         self.addText(_("\nHUD started."), "hud")
         self._update_hud_status()
+
+    def _start_hud_process(self) -> None:
+        """Launch the HUD; hands go to it once _check_hud_process finds it ready."""
+        # A HUD that was killed leaves its note on the lock behind.
+        self._hud_previous_owner = read_lock_owner()
+        self._launch_hud()
+        self._hud_ready = False
+        self._hud_late = False
+        self._hud_launched_at = time.monotonic()
+
+    def _silence_hud(self) -> None:
+        """Send no more hands to the HUD, nor those still on their way."""
+        self.importer.setCallHud(False)
+        discard_hud_queue(self.importer, self.db_write_lock)
 
     def hud_is_running(self) -> bool:
         """Whether this tab has a HUD process, which reads the database on its own."""
@@ -1553,13 +1580,11 @@ class GuiAutoImport(QWidget):
         in a child of the process launched here.
         """
         owner = read_lock_owner()
-        if owner is not None and owner != self._hud_previous_owner and f"session={session_id()!r}" in owner:
-            return True
-        return time.monotonic() - self._hud_launched_at > HUD_READY_FALLBACK_SECONDS
+        return owner is not None and owner != self._hud_previous_owner and f"session={session_id()!r}" in owner
 
     def _ask_hud_to_quit(self) -> None:
         """Send the HUD no more hands and have it close down in order."""
-        self.importer.setCallHud(False)
+        self._silence_hud()
         self._hud_quit_asked_at = time.monotonic()
         process = self.pipe_to_hud
         if process is None or process.stdin is None:
@@ -1606,7 +1631,7 @@ class GuiAutoImport(QWidget):
         process = self.pipe_to_hud
         if process is None:
             return
-        self.importer.setCallHud(False)
+        self._silence_hud()
         if process.poll() is None:
             if self._hud_quit_asked_at is None:
                 self._ask_hud_to_quit()
@@ -1616,7 +1641,7 @@ class GuiAutoImport(QWidget):
 
     def _hud_ended(self) -> None:
         """Bring the controls in line with a HUD that failed to start or is gone."""
-        self.importer.setCallHud(False)
+        self._silence_hud()
         self._stop_hud_timer()
         self._hud_quit_asked_at = None
         self.pipe_to_hud = None
@@ -1655,10 +1680,18 @@ class GuiAutoImport(QWidget):
                 self._hud_ended()
             return
         if return_code is None:
-            if not self._hud_ready and self._hud_owns_lock():
+            if self._hud_ready:
+                return
+            if self._hud_owns_lock():
                 self._hud_ready = True
                 self.importer.setCallHud(True)
                 log.info("HUD process %s is running", process.pid)
+            elif not self._hud_late and time.monotonic() - self._hud_launched_at > HUD_READY_WARNING_SECONDS:
+                self._hud_late = True
+                self.addText(
+                    _("\nThe HUD has not confirmed that it started, so it gets no hands yet. See HUD-log.txt."),
+                    "warning",
+                )
             return
         if self._hud_ready and return_code == 0:
             log.info("HUD process %s was closed", process.pid)
@@ -2029,6 +2062,7 @@ def main(argv=None):
         main_window = QMainWindow()
         main_window.setCentralWidget(i)
         main_window.show()
+        app.aboutToQuit.connect(i.shutdown_workers)
         app.exec()
     else:
         i = GuiAutoImport(settings, config, cli=True)

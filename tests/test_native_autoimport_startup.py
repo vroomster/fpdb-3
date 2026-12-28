@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import os
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -359,6 +360,11 @@ def test_hands_wait_until_the_launched_hud_owns_the_listener(desktop, monkeypatc
     tab.hudButton.setChecked(True)
     tab._check_hud_process()
     tab.importer.setCallHud.assert_called_once_with(False)
+    monkeypatch.setattr(GuiAutoImport, "HUD_READY_WARNING_SECONDS", -1)
+    tab._check_hud_process()
+    tab._check_hud_process()
+    tab.importer.setCallHud.assert_called_once_with(False)
+    assert tab.textview.toPlainText().count("gets no hands yet") == 1
 
     note["text"] = f"pid=2 session={GuiAutoImport.session_id()!r} role='hud'"
     tab._check_hud_process()
@@ -397,6 +403,20 @@ def test_maintenance_waits_for_any_hud_and_holds_new_ones_off(desktop, tmp_path,
         interlocks.acquire_hud_instance_lock("a HUD started meanwhile")
     window.release_global_lock()
     interlocks.acquire_hud_instance_lock("a HUD started after").release()
+
+    window.lock.release.reset_mock()
+    monkeypatch.setattr(interlocks, "acquire_hud_instance_lock", MagicMock(side_effect=PermissionError("no access")))
+    assert window.obtain_global_lock("maintenance") is False
+    window.lock.release.assert_called_once()
+    window._warn_maintenance_unavailable()
+    assert "no access" in window.warning_box.call_args.args[0]
+
+    window.lock.release.reset_mock()
+    window._hud_lock = MagicMock()
+    window._hud_lock.release.side_effect = OSError
+    with pytest.raises(OSError):
+        window.release_global_lock()
+    window.lock.release.assert_called_once()
 
     window.lock.acquire.return_value = False
     assert not window.obtain_global_lock("maintenance")
@@ -460,3 +480,20 @@ def test_the_hud_hears_a_request_to_quit_and_nothing_else():
         os.close(reader)
     with open(os.devnull) as no_pipe:
         assert not quit_requested(no_pipe.fileno())
+
+
+def test_hands_queued_for_a_hud_that_is_gone_are_dropped():
+    importer = SimpleNamespace(callHud=True, close_hud_sender=MagicMock())
+    lock = threading.Lock()
+    GuiAutoImport.discard_hud_queue(importer, lock)
+    importer.close_hud_sender.assert_not_called()
+
+    importer.callHud = False
+    with lock:  # an import is sending: it drops them itself when it is done
+        GuiAutoImport.discard_hud_queue(importer, lock)
+        importer.close_hud_sender.assert_not_called()
+    importer.database = MagicMock()
+    importer.database.ensure_connection.return_value = False
+    GuiAutoImport.AutoImportThread(importer, lock).run()
+    importer.close_hud_sender.assert_called_once()
+    assert not lock.locked()
