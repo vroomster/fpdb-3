@@ -52,6 +52,7 @@ from fpdb_3_legacy.hud_main_huds import HudMainHudsMixin
 from fpdb_3_legacy.hud_main_refresh import HudMainRefreshMixin
 from fpdb_3_legacy.hud_main_tables import HudMainTablesMixin
 from fpdb_3_legacy.hud_main_winamax import HudMainWinamaxMixin
+from fpdb_3_legacy.hud_quit import quit_requested
 from fpdb_3_legacy.hud_read_service import (
     HudBatchSnapshot,
     HudReplayDatabase,
@@ -1038,6 +1039,16 @@ if __name__ == "__main__":
         install_main_thread_gc(app)
 
         hm = HudMain(options, db_name=options.dbname)
+
+        def quit_when_asked() -> None:
+            if quit_requested():
+                log.info("fpdb asked the HUD to quit")
+                quit_timer.stop()
+                hm.destroy()
+
+        quit_timer = QTimer()
+        quit_timer.timeout.connect(quit_when_asked)
+        quit_timer.start(200)
 
         app.exec()
     finally:

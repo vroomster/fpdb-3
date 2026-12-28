@@ -2,7 +2,9 @@
 
 import importlib.machinery
 import importlib.util
+import os
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -57,10 +59,18 @@ def desktop(app, monkeypatch):
 
     window = Desktop()
 
+    owner = {"note": None}
+
     def launch_hud(tab):
         process = MagicMock()
         process.poll.return_value = None
+
+        def ended(*_args, **_kwargs):
+            process.poll.return_value = 0
+
+        process.wait.side_effect = ended
         tab.pipe_to_hud = process
+        owner["note"] = f"pid={id(process)} session={GuiAutoImport.session_id()!r} role='hud'"
 
     with (
         patch.object(GuiAutoImport.Importer, "Importer", return_value=MagicMock()),
@@ -69,6 +79,7 @@ def desktop(app, monkeypatch):
         patch.object(GuiAutoImport.GuiAutoImport, "start_swc_native_capture"),
         patch.object(GuiAutoImport.GuiAutoImport, "_launch_hud", autospec=True, side_effect=launch_hud) as launch,
         patch.object(GuiAutoImport, "AutoImportThread", FakeImportThread),
+        patch.object(GuiAutoImport, "read_lock_owner", side_effect=lambda *_a: owner["note"]),
     ):
         yield window, options, launch
         for tab in window.threads:
@@ -89,6 +100,7 @@ class FakeImportThread(QThread):
 
     def start(self):
         type(self).starts += 1
+
 
 def test_desktop_start_is_one_shot_and_manual_stop_is_respected(desktop):
     window, options, launch = desktop
@@ -192,7 +204,7 @@ def test_initial_flag_starts_once_even_if_initialization_repeats(desktop):
 
 
 def test_startup_error_cleans_up_and_can_retry(desktop):
-    window, options, launch = desktop
+    window, options, _ = desktop
     options.autoimport = True
     with patch.object(GuiAutoImport.GuiAutoImport, "updatePaths", side_effect=ValueError("bad paths")):
         window.tab_auto_import(None)
@@ -203,60 +215,55 @@ def test_startup_error_cleans_up_and_can_retry(desktop):
     window.settings["global_lock"].release.assert_called_once()
     tab.startButton.setChecked(True)
     assert tab.doAutoImportBool
-    assert launch.call_count == 2
 
 
-def test_failed_hud_launch_releases_own_lock_and_can_retry(desktop):
+@pytest.mark.parametrize("error", [OSError("HUD unavailable"), RuntimeError("HUD unavailable")])
+def test_failed_hud_launch_leaves_the_import_running_and_can_retry(desktop, error):
     window, options, launch = desktop
-    lock = window.settings["global_lock"]
-    launch.side_effect = OSError("HUD unavailable")
+    working = launch.side_effect
+    launch.side_effect = error
     options.autoimport = True
     window.tab_auto_import(None)
     tab = window.threads[0]
-    assert not tab.startButton.isChecked()
-    assert not tab.doAutoImportBool
-    assert tab.importtimer is None
+    assert tab.doAutoImportBool
+    assert tab.importtimer.isActive()
+    assert not tab.hudButton.isChecked()
     assert "HUD unavailable" in tab.textview.toPlainText()
-    lock.release.assert_called_once()
+    window.settings["global_lock"].release.assert_not_called()
+    tab.importer.setCallHud.assert_called_with(False)
 
-    launch.side_effect = lambda tab: setattr(tab, "pipe_to_hud", MagicMock())
-    tab.startButton.setChecked(True)
-    assert tab.doAutoImportBool
-    tab.pipe_to_hud.poll.return_value = None
-    tab.startButton.setChecked(False)
-    assert lock.release.call_count == 2
+    launch.side_effect = working
+    tab.hudButton.setChecked(True)
+    assert tab.hud_is_running()
+    tab._check_hud_process()
+    tab.importer.setCallHud.assert_called_with(True)
 
 
-def test_early_hud_exit_stops_and_allows_retry(desktop):
+@pytest.mark.parametrize(
+    ("checked_before", "code", "said"),
+    [(False, 7, "exited during startup with code 7"), (True, 7, "stopped unexpectedly"), (True, 0, "was closed")],
+)
+def test_a_hud_that_exits_unticks_its_control_and_leaves_the_import_running(desktop, checked_before, code, said):
     window, options, launch = desktop
     options.autoimport = True
     window.tab_auto_import(None)
     tab = window.threads[0]
-    tab.pipe_to_hud.poll.return_value = 7
-    tab._check_hud_process_started()
-    assert not tab.startButton.isChecked()
-    assert not tab.doAutoImportBool
-    assert tab.importtimer is None
+    if checked_before:
+        tab._check_hud_process()
+        assert tab.hudButton.isChecked()
+    tab.pipe_to_hud.poll.return_value = code
+    tab._check_hud_process()
+    assert said in tab.textview.toPlainText()
+    assert not tab.hudButton.isChecked()
     assert tab.pipe_to_hud is None
-    window.settings["global_lock"].release.assert_called_once()
-    tab.startButton.setChecked(True)
+    assert tab._hud_timer is None
+    tab.importer.setCallHud.assert_called_with(False)
     assert tab.doAutoImportBool
+    assert tab.importtimer.isActive()
+    window.settings["global_lock"].release.assert_not_called()
+
+    tab.hudButton.setChecked(True)
     assert launch.call_count == 2
-
-
-def test_unexpected_hud_error_releases_lock_and_allows_retry(desktop):
-    window, options, launch = desktop
-    lock = window.settings["global_lock"]
-    launch.side_effect = RuntimeError("unexpected launch failure")
-    options.autoimport = True
-    window.tab_auto_import(None)
-    tab = window.threads[0]
-    assert not tab.startButton.isChecked()
-    assert not tab.doAutoImportBool
-    lock.release.assert_called_once()
-    launch.side_effect = lambda tab: setattr(tab, "pipe_to_hud", MagicMock())
-    tab.startButton.setChecked(True)
-    assert tab.doAutoImportBool
 
 
 def test_summary_failure_still_releases_resources_and_allows_retry(desktop):
@@ -269,8 +276,8 @@ def test_summary_failure_still_releases_resources_and_allows_retry(desktop):
     tab.importer.autoSummaryGrab.side_effect = RuntimeError("summary read failed")
     tab.startButton.setChecked(False)
     lock.release.assert_called_once()
-    process.terminate.assert_called_once()
-    assert tab.pipe_to_hud is None
+    process.terminate.assert_not_called()
+    assert tab.pipe_to_hud is process
     assert not tab.doAutoImportBool
     assert tab.startButton.isEnabled()
     tab.importer.autoSummaryGrab.side_effect = None
@@ -296,35 +303,197 @@ def test_hud_launch_preserves_argument_boundaries(tmp_path, monkeypatch):
     assert len(command) == (5 if sys.platform == "win32" else 4)
 
 
-def test_import_only_starts_without_the_hud_and_can_be_turned_off_again(desktop):
+def test_the_import_and_the_hud_start_and_stop_on_their_own(desktop):
     window, _options, launch = desktop
+    lock = window.settings["global_lock"]
     window.tab_auto_import(None)
     tab = window.threads[0]
-    assert not tab.importOnlyCheck.isChecked()
+    tab.importer.setCallHud.assert_called_once_with(False)
 
-    tab.importOnlyCheck.setChecked(True)
     tab.startButton.setChecked(True)
     launch.assert_not_called()
-    tab.importer.setCallHud.assert_called_with(False)
     assert tab.doAutoImportBool
-    assert tab.importtimer.isActive()
-    assert not tab.importOnlyCheck.isEnabled()
+    timer = tab.importtimer
+    assert tab.hudStatusLabel.text() == "HUD off."
 
-    tab.startButton.setChecked(False)
-    assert tab.importOnlyCheck.isEnabled()
-    window.settings["global_lock"].release.assert_called_once()
-
-    tab.importOnlyCheck.setChecked(False)
-    tab.startButton.setChecked(True)
+    tab.hudButton.setChecked(True)
     launch.assert_called_once()
+    process = tab.pipe_to_hud
+    tab._check_hud_process()
+    tab.importer.setCallHud.assert_called_with(True)
+    assert tab.importtimer is timer
+    assert "Auto Import is off" not in tab.hudStatusLabel.text()
+
+    tab.hudButton.setChecked(False)
+    process.stdin.write.assert_called_once_with("quit\n")
+    tab.importer.setCallHud.assert_called_with(False)
+    assert not tab.hudButton.isEnabled()
+    assert tab.hudStatusLabel.text() == "Stopping the HUD..."
+    process.poll.return_value = 0
+    tab._check_hud_process()
+    process.terminate.assert_not_called()
+    assert tab.hudButton.isEnabled()
+    assert tab.importtimer is timer
+    assert timer.isActive()
+    lock.release.assert_not_called()
+
+    tab.hudButton.setChecked(True)
+    process = tab.pipe_to_hud
+    tab.startButton.setChecked(False)
+    process.terminate.assert_not_called()
+    assert tab.hudButton.isChecked()
+    lock.release.assert_called_once()
+    assert "Auto Import is off" in tab.hudStatusLabel.text()
+
+    tab.startButton.setChecked(True)
+    assert launch.call_count == 2
+    assert "Auto Import is off" not in tab.hudStatusLabel.text()
+
+
+def test_hands_wait_until_the_launched_hud_owns_the_listener(desktop, monkeypatch):
+    """Another fpdb's HUD may still hold the port, and would look the ids up in its own database."""
+    window, _options, _launch = desktop
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    note = {"text": "pid=1 session='another' role='hud'"}
+    monkeypatch.setattr(GuiAutoImport, "read_lock_owner", lambda *_a: note["text"])
+    tab.hudButton.setChecked(True)
+    tab._check_hud_process()
+    tab.importer.setCallHud.assert_called_once_with(False)
+    monkeypatch.setattr(GuiAutoImport, "HUD_READY_WARNING_SECONDS", -1)
+    tab._check_hud_process()
+    tab._check_hud_process()
+    tab.importer.setCallHud.assert_called_once_with(False)
+    assert tab.textview.toPlainText().count("gets no hands yet") == 1
+
+    note["text"] = f"pid=2 session={GuiAutoImport.session_id()!r} role='hud'"
+    tab._check_hud_process()
     tab.importer.setCallHud.assert_called_with(True)
 
 
-def test_import_only_can_be_changed_after_a_start_that_failed(desktop):
-    window, _options, launch = desktop
-    launch.side_effect = OSError("no HUD")
+@pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX flock")
+def test_maintenance_waits_for_any_hud_and_holds_new_ones_off(desktop, tmp_path, monkeypatch):
+    window, _options, _launch = desktop
+    interlocks = window.obtain_global_lock.__func__.__globals__["interlocks"]
+    monkeypatch.setattr(interlocks, "LOCK_FILE_DIRECTORY", str(tmp_path))
+    monkeypatch.setattr(interlocks, "owner_file_path", lambda name: str(tmp_path / f"{name}.owner"))
+    window.lock = MagicMock()
+    window._hud_lock = None
+    window.warning_box = MagicMock()
     window.tab_auto_import(None)
     tab = window.threads[0]
-    tab.startButton.setChecked(True)
-    assert not tab.startButton.isChecked()
-    assert tab.importOnlyCheck.isEnabled()
+
+    # This window's HUD, even before it has taken its lock.
+    tab.hudButton.setChecked(True)
+    window.settings["global_lock"].acquire.assert_not_called()
+    assert window.obtain_global_lock("maintenance") is False
+    window.lock.release.assert_called_once()
+    window._warn_maintenance_unavailable()
+    assert "Turn off the HUD" in window.warning_box.call_args.args[0]
+    tab.pipe_to_hud.poll.return_value = 0
+    tab._check_hud_process()
+
+    # The HUD of another fpdb.
+    other = interlocks.acquire_hud_instance_lock("another HUD")
+    assert window.obtain_global_lock("maintenance") is False
+    other.release()
+
+    assert window.obtain_global_lock("maintenance")
+    with pytest.raises(interlocks.SingleInstanceError):
+        interlocks.acquire_hud_instance_lock("a HUD started meanwhile")
+    window.release_global_lock()
+    interlocks.acquire_hud_instance_lock("a HUD started after").release()
+
+    window.lock.release.reset_mock()
+    monkeypatch.setattr(interlocks, "acquire_hud_instance_lock", MagicMock(side_effect=PermissionError("no access")))
+    assert window.obtain_global_lock("maintenance") is False
+    window.lock.release.assert_called_once()
+    window._warn_maintenance_unavailable()
+    assert "no access" in window.warning_box.call_args.args[0]
+
+    window.lock.release.reset_mock()
+    window._hud_lock = MagicMock()
+    window._hud_lock.release.side_effect = OSError
+    with pytest.raises(OSError):
+        window.release_global_lock()
+    window.lock.release.assert_called_once()
+
+    window.lock.acquire.return_value = False
+    assert not window.obtain_global_lock("maintenance")
+    window._warn_maintenance_unavailable()
+    assert "other windows" in window.warning_box.call_args.args[0]
+
+
+def test_a_hud_that_ignores_the_request_to_quit_is_ended(desktop, monkeypatch):
+    window, _options, _launch = desktop
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    tab.hudButton.setChecked(True)
+    process = tab.pipe_to_hud
+    process.wait.side_effect = GuiAutoImport.subprocess.TimeoutExpired("HUD_main", 2)
+    tab.hudButton.setChecked(False)
+    tab._check_hud_process()
+    process.terminate.assert_not_called()
+
+    monkeypatch.setattr(GuiAutoImport, "HUD_QUIT_WAIT_SECONDS", -1)
+    tab._check_hud_process()
+    process.kill.assert_called_once()
+    assert process.wait.call_count == 2
+    assert tab.pipe_to_hud is process, "still tracked: it has not gone"
+    assert not tab.hudButton.isEnabled()
+
+    process.poll.return_value = -9
+    tab._check_hud_process()
+    assert tab.pipe_to_hud is None
+    assert tab.hudButton.isEnabled()
+
+
+@pytest.mark.parametrize("leave", ["close the tab", "quit"])
+def test_the_hud_goes_with_the_tab_and_with_fpdb(desktop, leave):
+    window, _options, _launch = desktop
+    window.db = None
+    window.quitting = False
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    tab.hudButton.setChecked(True)
+    process = tab.pipe_to_hud
+    if leave == "quit":
+        window.cleanup()
+    else:
+        tab.shutdown_workers()
+    process.stdin.write.assert_called_once_with("quit\n")
+    process.terminate.assert_not_called()  # it was given the time to finish
+    assert tab.pipe_to_hud is None
+
+
+def test_the_hud_hears_a_request_to_quit_and_nothing_else():
+    from fpdb_3_legacy.hud_quit import QUIT_REQUEST, quit_requested
+
+    reader, writer = os.pipe()
+    try:
+        assert not quit_requested(reader)
+        os.write(writer, QUIT_REQUEST.encode())
+        assert quit_requested(reader)
+        assert not quit_requested(reader)
+    finally:
+        os.close(writer)
+        os.close(reader)
+    with open(os.devnull) as no_pipe:
+        assert not quit_requested(no_pipe.fileno())
+
+
+def test_hands_queued_for_a_hud_that_is_gone_are_dropped():
+    importer = SimpleNamespace(callHud=True, close_hud_sender=MagicMock())
+    lock = threading.Lock()
+    GuiAutoImport.discard_hud_queue(importer, lock)
+    importer.close_hud_sender.assert_not_called()
+
+    importer.callHud = False
+    with lock:  # an import is sending: it drops them itself when it is done
+        GuiAutoImport.discard_hud_queue(importer, lock)
+        importer.close_hud_sender.assert_not_called()
+    importer.database = MagicMock()
+    importer.database.ensure_connection.return_value = False
+    GuiAutoImport.AutoImportThread(importer, lock).run()
+    importer.close_hud_sender.assert_called_once()
+    assert not lock.locked()

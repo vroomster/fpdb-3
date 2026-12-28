@@ -548,6 +548,15 @@ class Importer:
         """
         self.callHud = value
 
+    def close_hud_sender(self) -> None:
+        """Drop the connection to the HUD with the hand ids still queued on it.
+
+        Left open, it would deliver them to whichever HUD binds the port next.
+        """
+        sender, self.zmq_sender = self.zmq_sender, None
+        if sender is not None:
+            sender.close()
+
     def setCacheSessions(self, value) -> None:
         """Enable or disable session caching during import.
 
