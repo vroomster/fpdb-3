@@ -29,6 +29,7 @@ from PySide6.QtWidgets import QApplication
 
 from fpdb_3_legacy import color_contrast
 from fpdb_3_legacy.GuiReplayer import GuiReplayer
+from fpdb_3_legacy.ring_stats.styles import get_theme_palette
 from fpdb_3_legacy.ThemeManager import ThemeManager
 from tests.helpers.qt_application_state import application_state
 
@@ -124,21 +125,14 @@ def test_the_canvas_title_is_readable_on_its_own_ground(themed, make_replayer, t
 
 @pytest.mark.parametrize("theme", THEMES)
 def test_the_title_ink_is_the_themes_and_clears_the_floor(themed, make_replayer, theme) -> None:
-    """The ink the header paints with, against the ground it is painted on.
-
-    The replayer resolves one ink for its whole widget: the palette's ``text`` on
-    a light theme, and the near-white it has always used on a dark one. This pins
-    that rule rather than inventing a new one -- changing the dark ink would
-    repaint the entire replayer, which is not this issue -- and checks the pair
-    against the floor in both themes.
-    """
+    """The ink the header is written with, against the ground it is written on."""
     themed.set_qt_material_theme(theme, QApplication.instance())
-    palette = themed.get_legacy_palette()
     replayer = make_replayer()
 
-    dark = GuiReplayer._is_dark_color(palette.get("window", "#20262b"))
-    expected = "#eef3f7" if dark else palette["text"]
-    assert replayer._replayer_text_color == expected
+    colors = get_theme_palette()
+    assert replayer._replayer_text_color == color_contrast.readable_on(
+        colors["window_text"], (colors["window"], colors["sidebar_panel"])
+    )
 
     measured = color_contrast.contrast_ratio(replayer._replayer_text_color, replayer._replayer_background_color)
     assert measured >= CONTRAST_MIN, (

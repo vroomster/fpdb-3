@@ -229,7 +229,7 @@ def test_the_two_bundled_themes_do_not_share_one_button_ink(themed, make_replaye
     for theme in THEMES:
         themed.set_qt_material_theme(theme, QApplication.instance())
         replayer = make_replayer()
-        button = next(b for b in _visible_buttons(replayer) if b.text() == "Play")
+        button = next(b for b in _visible_buttons(replayer) if b is replayer.nextHandButton or b is replayer.speedButton)
         inks[theme] = _declared_pair(button)[0]
         replayer.close()
 

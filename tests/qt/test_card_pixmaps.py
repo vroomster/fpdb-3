@@ -20,7 +20,6 @@ from PySide6.QtWidgets import QLabel
 
 from fpdb_3_legacy import Card, Deck, Mucked
 from fpdb_3_legacy.GuiHandViewer import GuiHandViewer
-from fpdb_3_legacy.GuiReplayer import GuiReplayer
 from fpdb_3_legacy.GuiTourHandViewer import TourHandViewer
 from fpdb_3_legacy.replay_scene import ReplayScenePainter, SceneOptions
 
@@ -87,19 +86,6 @@ class _FakeReplayer:
 
 
 class TestReplayerDrawSites:
-    def test_circle_stays_round_in_a_narrow_box(self, qapp) -> None:  # pylint: disable=unused-argument  # a pixmap needs an application
-        fake = _FakeReplayer(_replayer_images(), render_width=35, render_height=90)
-        canvas = QPixmap(200, 200)
-        canvas.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(canvas)
-        GuiReplayer._draw_cards(fake, painter, ["As"], QRectF(0, 0, 200, 200), overlap=False)
-        painter.end()
-        min_x, min_y, max_x, max_y = _red_bbox(canvas.toImage())
-        width = max_x - min_x + 1
-        height = max_y - min_y + 1
-        assert abs(width - height) <= 3  # not re-stretched into an ellipse
-        assert height < 60  # aspect-fitted inside the 90px-tall box, not filling it
-
     def test_every_draw_site_routes_through_the_aspect_fit(self, qapp, monkeypatch) -> None:  # pylint: disable=unused-argument  # a pixmap needs an application
         calls: list[tuple[float, float]] = []
         real_fit = Deck.aspect_fit_rect
@@ -124,8 +110,8 @@ class TestReplayerDrawSites:
         canvas.fill(Qt.GlobalColor.transparent)
         painter = QPainter(canvas)
         rect = QRectF(0, 0, 200, 200)
-        GuiReplayer._draw_cards(fake, painter, ["As"], rect, overlap=False)
-        GuiReplayer._draw_cards(fake, painter, ["As"], rect, overlap=False, highlight={"Ks"}, dim_others=True)
+        scene._draw_cards(painter, ["As"], rect, overlap=False)
+        scene._draw_cards(painter, ["As"], rect, overlap=False, highlight={"Ks"}, dim_others=True)
         scene._draw_cards_multi_outline(painter, ["As", "Ks"], rect, {"Ks": ["#ff0000"]})
         seat = SimpleNamespace(cards_rect=QRectF(50, 50, CARD_W, CARD_H))
         layout = SimpleNamespace(table_rect=QRectF(0, 0, 400, 300))

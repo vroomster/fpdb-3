@@ -314,7 +314,7 @@ def test_the_replay_timeline_headings_read(qtbot) -> None:
 
     inspector = ReplayInspector()
     qtbot.addWidget(inspector)
-    replayer = MagicMock(inspector=inspector, _is_dark_color=GuiReplayer._is_dark_color)
+    replayer = MagicMock(inspector=inspector)
     GuiReplayer._apply_replayer_style(replayer)
     inspector.set_timeline([TimelineRow(index, "street", "HHHHHH") for index in range(3)], current_index=2)
     inspector.resize(360, 760)

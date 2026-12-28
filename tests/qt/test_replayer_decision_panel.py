@@ -121,23 +121,16 @@ def test_the_timeline_lines_carry_their_action_and_the_selection_follows_the_sli
     replayer.grab()  # the delegate paints every line, selected included
 
 
-def test_tiles_are_coloured_by_their_semantic_key(qtbot) -> None:
-    from fpdb_3_legacy.replay_inspector import TILE_STYLES, ReplayInspector
+def test_the_key_tile_carries_the_accent_frame(qtbot) -> None:
+    from fpdb_3_legacy.replay_inspector import ReplayInspector
     from fpdb_3_legacy.replayer_panel import PanelRow
 
     inspector = ReplayInspector()
     qtbot.addWidget(inspector)
 
-    for key, (foreground, _background) in TILE_STYLES.items():
-        tile = inspector._tile(PanelRow(key, "1", key=key))
-        assert foreground in tile.styleSheet()
-    # A key figure without a colour of its own keeps the neutral tile.
-    assert inspector._tile(PanelRow("SPR", "0.93", key="")).styleSheet() == ""
-    # The accent adds a thicker frame on top of the key colour.
+    plain = inspector._tile(PanelRow("SPR", "0.93", key=""))
     accent = inspector._tile(PanelRow("Required equity", "32.5%", key="required_equity", accent=True))
-    assert "2px solid #F7D54A" in accent.styleSheet()
-    # The tile's own box only: a QFrame rule would also outline its QLabel children.
-    assert "QFrame" not in accent.styleSheet() and "#inspectorTileAccent" in accent.styleSheet()
+    assert (plain.objectName(), accent.objectName()) == ("inspectorTile", "inspectorTileAccent")
 
 
 def test_a_functional_band_colours_the_row_value(qtbot) -> None:

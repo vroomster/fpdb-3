@@ -1,6 +1,7 @@
 # Drawing a skin for the replayer
 
-The replayer paints its table, its seats and its header in code. A **skin** is a folder of SVG files that replaces some of
+The replayer's window draws its own card table and takes no skin. The painter of the offscreen images, used by the
+skin check and the workshop, does: it paints its table, its seats and its header in code. A **skin** is a folder of SVG files that replaces some of
 those drawings. This page is for the person who draws one: what each file is, how to export it from Inkscape, how to check
 it and how to look at it on a real hand.
 

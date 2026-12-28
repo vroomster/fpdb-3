@@ -162,7 +162,7 @@ def test_number_keys_set_the_speed(qtbot, replayer, key, speed) -> None:
     qtbot.keyClick(replayer, key)
 
     assert replayer.speed_multiplier == speed
-    assert replayer.speedButtons[speed].property("streetActive")
+    assert [s for s, action in replayer.speed_actions.items() if action.isChecked()] == [speed]
     assert replayer.playTimer.interval() == int(GuiReplayer.ACTION_DELAY_MS / speed)
 
 
@@ -172,10 +172,12 @@ def test_arrow_keys_work_with_the_focus_on_a_child_widget(qtbot, replayer) -> No
     replayer.activateWindow()
     QApplication.setActiveWindow(replayer)  # the offscreen platform cannot activate a native window itself
     qtbot.waitUntil(replayer.isActiveWindow)
-    replayer.showCards.setFocus()
+    star = replayer.review_pane.favorite
+    star.setFocus()
 
-    qtbot.keyClick(replayer.showCards, Qt.Key.Key_Right)
-    qtbot.keyClick(replayer.showCards, Qt.Key.Key_Up)
+    qtbot.keyClick(star, Qt.Key.Key_Right)
+    assert replayer.stateSlider.value() == 1
+    qtbot.keyClick(star, Qt.Key.Key_Up)
 
     assert replayer.handidx == 1
 
@@ -196,21 +198,17 @@ def test_each_hand_shown_is_announced(qtbot, replayer, hand_id) -> None:
     assert signal.args == [hand_id]
 
 
-def test_header_and_felt_name_the_hand(replayer) -> None:
+def test_the_header_names_the_hand(replayer) -> None:
     assert replayer._header_prefix().startswith("Hand 1/3  ·  ")
-    assert replayer._felt_game_label() == "Hold'em"
-
-    replayer.replay_model.hand.gametype["limitType"] = "fl"
-    assert replayer._felt_game_label() == "Limit Hold'em"
-    replayer.replay_model.hand.gametype["category"] = "razz"
-    assert replayer._felt_game_label() == "Razz"
+    assert replayer.step_label.text().startswith("Hand 1/3  ·  ")
+    assert replayer.title_label.text() == replayer.info
 
 
 def test_the_table_paints_on_the_showdown_frame(replayer) -> None:
     finish_hand(replayer)
 
     assert not replayer.canvas.grab().isNull()
-    assert replayer.chips is not None
+    assert "wins " in replayer.canvas.described()
 
 
 def _table_viewer(qapp, rows=200, columns=15):

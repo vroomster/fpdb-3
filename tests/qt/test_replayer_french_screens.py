@@ -7,13 +7,11 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage, QPainter
 
-from fpdb_3_legacy import i18n_compile, replay_scene
+from fpdb_3_legacy import i18n_compile
 from tests.qt.test_replayer_bb_amounts import import_hand, replay
 from tests.qt.test_table_columns_and_export import _user_moves
 
@@ -46,57 +44,13 @@ def _step(replayer: Any, accepts: Callable[[Any], bool]) -> int:
     )
 
 
-class _Words:
-    """A painter proxy that keeps the words it draws."""
-
-    def __init__(self, image: QImage) -> None:
-        self._painter = QPainter(image)
-        self.words: list[str] = []
-
-    def __getattr__(self, name: str) -> Any:
-        if name == "drawText":
-            return self.draw_text
-        return getattr(self._painter, name)
-
-    def draw_text(self, *args: Any) -> Any:
-        self.words += [arg for arg in args if isinstance(arg, str)]
-        return self._painter.drawText(*args)
-
-    def end(self) -> None:
-        self._painter.end()
-
-
-def _seat_words(replayer: Any, index: int) -> list[str]:
-    """What the scene writes on the table at one step."""
-    replayer.stateSlider.setValue(index)
-    kept: list[str] = []
-    paint = replay_scene.ReplayScenePainter.paint
-
-    def recorded(scene: Any, _painter: QPainter, *args: Any) -> None:
-        image = QImage(replayer.canvas.size(), QImage.Format.Format_RGB32)
-        words = _Words(image)
-        try:
-            paint(scene, words, *args)
-        finally:
-            words.end()
-        kept.extend(words.words)
-
-    with patch.object(replay_scene.ReplayScenePainter, "paint", recorded):
-        replayer.canvas.grab()
-    return kept
-
-
 def test_the_seats_are_drawn_in_french(replayer) -> None:
-    words = _seat_words(replayer, _step(replayer, lambda player: player.action == "raises"))
+    """The action a seat takes, on the table and in its list of steps."""
+    index = _step(replayer, lambda player: player.action == "raises")
+    replayer.stateSlider.setValue(index)
+    raiser = next(name for name, player in replayer.states[index].players.items() if player.justacted)
 
-    assert "relance" in words
-    assert "grosse blinde" in words
-    assert any(word.startswith("PRÉFLOP") or "·  PRÉFLOP" in word for word in words)
-    assert not {"raises", "folds", "big blind", "small blind"} & set(words)
-
-    collected = _seat_words(replayer, len(replayer.states) - 1)
-    assert any(word.startswith("gagne ") for word in collected)
-    assert not any("collected" in word for word in collected)
+    assert f"{raiser}: relance" in replayer.canvas.described()
 
 
 def test_the_states_keep_the_english_action_keys(replayer) -> None:

@@ -26,11 +26,10 @@ from PySide6.QtCore import QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QAbstractButton, QApplication, QComboBox, QDialog, QMessageBox, QWidget
 
-from fpdb_3_legacy import replay_scene
 from fpdb_3_legacy.color_contrast import contrast_ratio
 from tools.replayer_certification import workspace
 from tools.replayer_certification.hands import LAST_ACTION, MIXED_TOURNAMENT, SCENARIOS
-from tools.replayer_certification.scenes import Recorder, covered, cut_texts, geometry_problems, rgb, step_index, things
+from tools.replayer_certification.scenes import covered, rgb, step_index
 from tools.replayer_certification.skins import Look
 
 REPO = Path(__file__).resolve().parents[2]
@@ -136,6 +135,14 @@ def unreachable(window: QWidget) -> Iterator[dict[str, Any]]:
         }
 
 
+def places(table: Any) -> Iterator[tuple[str, QRectF]]:
+    """The board, the seats and their cards on the replayer's card table."""
+    yield "board", table.board_rect
+    for name, seat in table.seats.items():
+        yield f"seat {name}", seat.panel_rect
+        yield f"cards {name}", seat.cards_rect
+
+
 class Replayers:
     """The real replayer on the invented hands, one configuration of it after the other."""
 
@@ -190,18 +197,17 @@ class Replayers:
                     lambda: window.hud_layer is not None and window.hud_layer.windows is not None,
                     "the HUD of the replayed hand",
                 )
-            # A fold slides to the middle for a moment: the picture is taken once it is there.
-            wait_until(lambda: not window._fold_timer.isActive(), "the end of the fold animation")
-            with patch.object(replay_scene, "ReplayScenePainter", Recorder):
-                image = picture(window, size)
-            scene = Recorder.last
-            subject = SCENARIOS.get(scenario, SCENARIOS["holdem-6max"])
-            problems = list(geometry_problems(scene, subject, LAST_ACTION))
+            image = picture(window, size)
+            table = window.canvas.replay_layout()
+            canvas = QRectF(window.canvas.rect())
+            problems = [
+                {"check": "outside the canvas", "what": name} for name, rect in places(table) if not canvas.contains(rect)
+            ]
             hud_boxes = [QRectF(box) for box in window.hud_layer.occupied()] if hud else []
             for number, box in enumerate(hud_boxes, 1):
                 problems += [
                     {"check": "covered by the HUD", "what": name, "block": number, "area": round(covered(box, rect))}
-                    for name, rect in things(scene)
+                    for name, rect in places(table)
                     if covered(box, rect)
                 ]
             measured = {
@@ -211,7 +217,6 @@ class Replayers:
                 "canvas": [window.canvas.width(), window.canvas.height()],
                 "hud_blocks": len(hud_boxes),
                 "problems": problems,
-                "texts": cut_texts(scene),
                 "controls": list(unreachable(window)),
             }
             return image, measured
@@ -295,7 +300,7 @@ class Desk:
 
     def show_step(self, step: str = LAST_ACTION) -> None:
         self.replayer.stateSlider.setValue(step_index(self.replayer.shared_hand, step))
-        wait_until(lambda: not self.replayer._fold_timer.isActive(), "the end of the fold animation")
+        QApplication.processEvents()
 
     def collapse_filters(self, collapsed: bool) -> None:
         self.viewer.filters.sidebar_collapse.set_collapsed(collapsed)

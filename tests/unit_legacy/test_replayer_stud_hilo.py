@@ -54,18 +54,13 @@ def stud_replayer():
         height=lambda: 900,
         cardwidth=70,
         cardheight=100,
-        _replay_skin=lambda: None,
     )
     for method in (
         "_normalized_cards",
         "_frame_from_state",
-        "_draw_cards",
         "_amount",
         "_active_big_blind",
         "_showdown_result_items",
-        "_canvas_width",
-        "_canvas_height",
-        "_reserved_bottom",
     ):
         setattr(replayer, method, MethodType(getattr(GuiReplayer, method), replayer))
     return replayer

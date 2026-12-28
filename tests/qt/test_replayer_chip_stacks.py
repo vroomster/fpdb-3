@@ -1,6 +1,6 @@
 """Chip stacks drawn beside the replayer's bets and pot, and the dealer button (#948).
 
-Real hands, replayed frame by frame at the replayer's default and minimum sizes:
+Real hands, replayed frame by frame drawn as shared images at a large and a small size:
 every group of stacks sits on the felt, beside its own amount, and clear of the
 other amounts, the cards, the seats and the other groups. The dealer button is
 placed the same way, and stays by its seat.
@@ -20,6 +20,7 @@ from PySide6.QtCore import QPointF, QRectF, QSizeF
 from fpdb_3_legacy.GuiReplayer import GuiReplayer
 from fpdb_3_legacy.replayer_chip_painter import inside_ellipse, place_group, place_marker
 from fpdb_3_legacy.replayer_chips import composition_text
+from tests.helpers.scene import paint_scene
 
 pytestmark = pytest.mark.qt
 
@@ -51,13 +52,16 @@ def _replayer(qtbot, config, importer, fresh_db, tmp_path, name: str) -> GuiRepl
     return replayer
 
 
-def _paint(replayer: GuiReplayer) -> None:
-    replayer.canvas.grab()  # a real paint of the canvas
-
-
-def _bet_and_pot_pills(replayer: GuiReplayer) -> list[QRectF]:
-    """Every amount drawn this frame: the bets, returned bets, winnings and pots (#949)."""
-    return [pill.rect for pill in replayer.chips.pills]
+def _paint(replayer: GuiReplayer, size: tuple[int, int] = DEFAULT_SIZE):
+    """The step on screen as a shared image draws it: its chips, amounts and dealer button."""
+    scene = paint_scene(
+        replayer.replay_model.hand,
+        replayer.stateSlider.value(),
+        size,
+        hero=replayer.Heroes,
+        big_blind=replayer._active_big_blind(),
+    )
+    return scene.chips
 
 
 @pytest.mark.parametrize("size", [DEFAULT_SIZE, MINIMUM_SIZE], ids=["default", "minimum"])
@@ -66,17 +70,15 @@ def _bet_and_pot_pills(replayer: GuiReplayer) -> list[QRectF]:
 )
 def test_stacks_never_overlap_anything_at_any_frame(qtbot, config, importer, fresh_db, tmp_path, hand, size) -> None:
     replayer = _replayer(qtbot, config, importer, fresh_db, tmp_path, hand)
-    replayer.resize(*size)
-    qtbot.wait(20)
     drawn = 0
     for frame in range(replayer.stateSlider.maximum() + 1):
         replayer.stateSlider.setValue(frame)
-        _paint(replayer)
-        groups = replayer.chips.groups
+        chips = _paint(replayer, size)
+        groups = chips.groups
         drawn += len(groups)
-        pills = _bet_and_pot_pills(replayer)
+        pills = [pill.rect for pill in chips.pills]
         for index, (place, pill, stacks) in enumerate(groups):
-            assert inside_ellipse(place, replayer.chips.felt), f"frame {frame}: a group leaves the felt"
+            assert inside_ellipse(place, chips.felt), f"frame {frame}: a group leaves the felt"
             assert not place.intersects(pill), f"frame {frame}: a group covers its own amount"
             for other_place, other_pill, _ in groups[index + 1 :]:
                 assert not place.intersects(other_place), f"frame {frame}: two groups overlap"
@@ -90,13 +92,10 @@ def test_stacks_never_overlap_anything_at_any_frame(qtbot, config, importer, fre
 @pytest.mark.parametrize("hand", ["cash_nl_6max.txt", "multi_pot.txt", "tournament_ko.txt", "cash_nl_3way_allin.txt"])
 def test_the_dealer_button_stays_clear_and_by_its_seat(qtbot, config, importer, fresh_db, tmp_path, hand, size) -> None:
     replayer = _replayer(qtbot, config, importer, fresh_db, tmp_path, hand)
-    replayer.resize(*size)
-    qtbot.wait(20)
     button = replayer.replay_model.hand.buttonpos
     for frame_index in range(replayer.stateSlider.maximum() + 1):
         replayer.stateSlider.setValue(frame_index)
-        _paint(replayer)
-        chips = replayer.chips
+        chips = _paint(replayer, size)
         dealer = chips.dealer_rect
         assert dealer is not None
         frame = replayer._frame_from_state(replayer.states[frame_index])
@@ -113,15 +112,13 @@ def test_the_dealer_button_stays_clear_and_by_its_seat(qtbot, config, importer, 
 
 def test_stacks_stay_clear_of_cards_and_seats(qtbot, config, importer, fresh_db, tmp_path) -> None:
     replayer = _replayer(qtbot, config, importer, fresh_db, tmp_path, "cash_nl_6max.txt")
-    replayer.resize(*MINIMUM_SIZE)
-    qtbot.wait(20)
     for frame in range(replayer.stateSlider.maximum() + 1):
         replayer.stateSlider.setValue(frame)
-        _paint(replayer)
+        chips = _paint(replayer, MINIMUM_SIZE)
         layout_rects = [
-            rect for seat in replayer.chips.layout.seats.values() for rect in (seat.cards_rect, seat.panel_rect)
+            rect for seat in chips.layout.seats.values() for rect in (seat.cards_rect, seat.panel_rect)
         ]
-        for place, _pill, _stacks in replayer.chips.groups:
+        for place, _pill, _stacks in chips.groups:
             assert all(not place.intersects(rect) for rect in layout_rects)
 
 
@@ -129,34 +126,19 @@ def test_the_bb_toggle_changes_the_amounts_not_the_chips(qtbot, config, importer
     replayer = _replayer(qtbot, config, importer, fresh_db, tmp_path, "cash_nl_6max.txt")
     replayer.stateSlider.setValue(replayer.stateSlider.maximum() - 1)
 
-    _paint(replayer)
-    in_money = [composition_text(stacks) for _place, _pill, stacks in replayer.chips.groups]
+    in_money = [composition_text(stacks) for _place, _pill, stacks in _paint(replayer).groups]
     replayer.bb_amounts_box.setChecked(True)
-    _paint(replayer)
-    in_blinds = [composition_text(stacks) for _place, _pill, stacks in replayer.chips.groups]
+    in_blinds = [composition_text(stacks) for _place, _pill, stacks in _paint(replayer).groups]
 
     assert in_money and in_money == in_blinds
     assert replayer._amount(Decimal(20)).endswith("BB")
 
 
-def test_a_stack_tells_what_it_is_made_of(qtbot, config, importer, fresh_db, tmp_path) -> None:
-    replayer = _replayer(qtbot, config, importer, fresh_db, tmp_path, "tournament_ko.txt")
-    replayer.stateSlider.setValue(5)
-    _paint(replayer)
-
-    rect, text = replayer.chips.hits[0]
-
-    assert replayer.chip_tooltip_at(rect.center().toPoint()) == text
-    assert "×" in text
-    assert replayer.chip_tooltip_at(QPointF(-50, -50).toPoint()) == ""
-
-
 def test_tournament_chips_are_whole_chips(qtbot, config, importer, fresh_db, tmp_path) -> None:
     replayer = _replayer(qtbot, config, importer, fresh_db, tmp_path, "tournament_ko.txt")
     replayer.stateSlider.setValue(5)
-    _paint(replayer)
 
-    values = {stack.denomination for _place, _pill, stacks in replayer.chips.groups for stack in stacks}
+    values = {stack.denomination for _place, _pill, stacks in _paint(replayer).groups for stack in stacks}
     assert values and all(value == value.to_integral_value() for value in values)
 
 

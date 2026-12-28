@@ -72,7 +72,7 @@ def _selected_rows(viewer) -> list[int]:
 def test_the_table_and_the_viewer_follow_a_change_of_game(pair) -> None:
     replayer, viewer = pair
     before = _last_action(replayer)
-    assert (before.category, replayer._felt_game_label()) == ("omahahilo", "Omaha Hi/Lo")
+    assert before.category == "omahahilo" and "Omaha Hi/Lo" in replayer.title_label.text()
     assert any(before.board.values())
     assert _streets(replayer) == ["Preflop", "Flop", "Turn", "River"]
     assert _selected_rows(viewer) == [0]
@@ -80,7 +80,7 @@ def test_the_table_and_the_viewer_follow_a_change_of_game(pair) -> None:
     replayer.next_hand_clicked()
     after = _last_action(replayer)
 
-    assert (after.category, replayer._felt_game_label()) == ("razz", "Razz")
+    assert after.category == "razz" and "Razz" in replayer.title_label.text()
     assert not any(after.board.values()), "the board of the Omaha hand is gone"
     assert _streets(replayer) == ["Third", "Fourth", "Fifth", "Sixth", "Seventh"]
     assert _selected_rows(viewer) == [1]

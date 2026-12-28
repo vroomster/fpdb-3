@@ -1,8 +1,8 @@
-"""The selected hand on a card table, one step at a time, beside the Hand Viewer's list.
+"""A hand on a card table, one step at a time: beside the Hand Viewer's lists, and in the replayer.
 
 The steps are those of the replayer (:func:`replay_render.build_replay_model`), so both
-always tell the same story. Only the drawing is this module's own: a table that reads at
-the width of a pane, with flat cards, where the replayer's needs a window to itself.
+always tell the same story, and both draw it here: a table that reads at the width of a
+pane as in a window of its own, with flat cards.
 """
 
 from __future__ import annotations
@@ -20,10 +20,11 @@ from PySide6.QtWidgets import QSizePolicy, QWidget
 from fpdb_3_legacy.color_contrast import readable_on
 from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.localized_formats import format_currency
+from fpdb_3_legacy.replay_down_cards import down_card_slots
 from fpdb_3_legacy.replay_labels import action_label
 from fpdb_3_legacy.ring_stats.styles import get_theme_palette
 
-__all__ = ["HandSteps", "HandTable", "card_strip", "draw_card", "hand_amount"]
+__all__ = ["POSITION_NAMES", "HandSteps", "HandTable", "card_strip", "draw_card", "hand_amount", "position_label"]
 
 #: The size the table is designed at; a pane of another size scales it.
 DESIGN = QSize(700, 430)
@@ -31,6 +32,28 @@ _RED, _BLACK, _FACE, _EDGE = "#c8202f", "#14181c", "#ffffff", "#c9ced4"
 _BACK, _BACK_LINE = "#8f2f3a", "#c98a91"
 #: From this many seats on, the name boxes are drawn smaller to stay apart.
 CROWDED = 8
+
+
+#: The positions as the hands store them, and as players call them.
+POSITION_NAMES = {
+    "S": "SB",
+    "B": "BB",
+    "0": "BTN",
+    "1": "CO",
+    "2": "HJ",
+    "3": "LJ",
+    "4": "MP",
+    "5": "MP",
+    "6": "UTG",
+    "7": "UTG",
+    "8": "Other",
+    "9": "Unknown",
+}
+
+
+def position_label(position: Any) -> str:
+    """A stored position as players call it."""
+    return POSITION_NAMES.get(str(position), str(position))
 
 
 def hand_amount(hand: Any, value: Any) -> str:
@@ -150,7 +173,7 @@ class HandSteps:
 
     @classmethod
     def of(cls, hand: Any, hero: str) -> HandSteps:
-        from fpdb_3_legacy.replay_context import STEP_ACTION, STEP_PHASE
+        from fpdb_3_legacy.replay_context import STEP_PHASE
         from fpdb_3_legacy.replay_render import build_replay_model
 
         model = build_replay_model(hand, info="", hero_name=hero)
@@ -158,7 +181,14 @@ class HandSteps:
         first = next(
             (n for n, step in enumerate(model.steps) if step.kind == STEP_PHASE and step.street != "BLINDSANTES"), 0
         )
-        steps = cls(hand, hero, model.states[first:])
+        return cls.of_model(model, hero, first)
+
+    @classmethod
+    def of_model(cls, model: Any, hero: str, first: int = 0) -> HandSteps:
+        """The steps of a replay already built, from its ``first`` one on."""
+        from fpdb_3_legacy.replay_context import STEP_ACTION, STEP_PHASE
+
+        steps = cls(model.hand, hero, model.states[first:])
         for index, step in enumerate(model.steps[first:]):
             if step.kind == STEP_PHASE and step.street:
                 steps.street_steps.setdefault(step.street, index)
@@ -208,6 +238,14 @@ class HandTable(QWidget):
         self._step = 0
         self._frame: Any = None
         self._money: Any = None
+        #: How the replayer writes amounts, when they are in big blinds.
+        self.amount_text: Callable[[Any], str] | None = None
+        #: Keep the other players' cards face down until the hand is over.
+        self.hide_others = False
+        #: Room left around the seats, at the design's size, for the windows of a HUD.
+        self.room = QPointF(0, 0)
+        #: What lies over the table, in the widget's pixels: the bets are drawn clear of it.
+        self.covered: Callable[[], list[QRectF]] = list
 
     # -- what is shown -----------------------------------------------------
 
@@ -247,6 +285,10 @@ class HandTable(QWidget):
         self.update()
         self.stepChanged.emit(step)
 
+    def refresh(self) -> None:
+        """Draw the step again, after a change to how it is shown."""
+        self._show(self._step)
+
     def described(self) -> str:
         """The step in words, for a screen reader and the tests."""
         if self._frame is None:
@@ -273,6 +315,8 @@ class HandTable(QWidget):
     # -- its words ---------------------------------------------------------
 
     def _amount(self, value: Any) -> str:
+        if self.amount_text is not None:
+            return self.amount_text(value)
         return hand_amount(self.steps.hand, value)  # type: ignore[union-attr]
 
     def _pot_text(self) -> str:
@@ -320,6 +364,10 @@ class HandTable(QWidget):
         ended = bool(getattr(state, "ended", False))
         count = visible_hole_card_count(self._frame.category, self._frame.street, ended)
         cards = list(player.holecards[:count])
+        if self.hide_others and not is_hero and not ended:
+            # What a stud hand shows on the table was never hidden.
+            down = down_card_slots("stud", self._frame.category) if self._frame.base == "stud" else range(len(cards))
+            cards = ["0x" if index in down else card for index, card in enumerate(cards)]
         if is_hero:
             while cards and not _known(cards[-1]):
                 cards.pop()
@@ -335,15 +383,76 @@ class HandTable(QWidget):
         colors = get_theme_palette()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        scale = min(self.width() / DESIGN.width(), self.height() / DESIGN.height())
+        scale, half = self._measure()
         painter.translate(self.width() / 2, self.height() / 2)
         painter.scale(scale, scale)
-        # What is not scaled by the pane's shape: a wide pane gets a wide table.
-        half = QPointF(self.width() / 2 / scale, self.height() / 2 / scale)
         self._draw_felt(painter, half, colors)
         self._draw_middle(painter, colors)
         self._draw_seats(painter, half, colors)
         painter.end()
+
+    def _measure(self) -> tuple[float, QPointF]:
+        """How much the design is scaled, and half the table's size at the design's scale.
+
+        The scale leaves the pane's shape to the table: a wide pane gets a wide table.
+        """
+        across = (DESIGN.width() + 2 * self.room.x(), DESIGN.height() + 2 * self.room.y())
+        scale = max(0.05, min(self.width() / across[0], self.height() / across[1]))
+        return scale, QPointF(self.width() / 2 / scale - self.room.x(), self.height() / 2 / scale - self.room.y())
+
+    def _places(self, half: QPointF) -> list[tuple[Any, QRectF, QRectF]]:
+        """Each player clockwise from the hero, with their name box and the room of their cards."""
+        from fpdb_3_legacy.GuiReplayer import order_players_clockwise, seat_anchors
+
+        players = order_players_clockwise(self._frame.players, self.steps.hero)  # type: ignore[union-attr]
+        box = QSize(104, 42) if len(players) >= CROWDED else QSize(122, 46)
+        reach = QPointF(half.x() - box.width() / 2 - 4, half.y() - box.height() / 2 - 4)
+        panels = []
+        for anchor in seat_anchors(len(players)):
+            panel = QRectF(0, 0, box.width(), box.height())
+            panel.moveCenter(QPointF(anchor.x * reach.x(), anchor.y * reach.y()))
+            panels.append(panel)
+        areas = self._card_areas([self._cards_of(player) for player in players], panels, half)
+        return list(zip(players, panels, areas, strict=True))
+
+    def replay_layout(self) -> Any:
+        """Where the table is drawn, in the widget's pixels, for the HUD that sits beside its seats.
+
+        A seat keeps the room of its cards after a fold, so that a HUD stays where it is.
+        """
+        from fpdb_3_legacy.GuiReplayer import ReplayLayout, SeatLayout, full_hand_count
+
+        scale, half = self._measure()
+        middle = QPointF(self.width() / 2, self.height() / 2)
+
+        def drawn(rect: QRectF) -> QRectF:
+            return QRectF(middle + rect.topLeft() * scale, rect.size() * scale)
+
+        places = self._places(half)
+        panels = [panel for _player, panel, _area in places]
+        dealt = [["0x"] * max(1, full_hand_count(self._frame.category)) for _place in places]
+        seats = {
+            player.name: SeatLayout(
+                seat=player.seat,
+                center=drawn(panel).center(),
+                cards_rect=drawn(cards),
+                panel_rect=drawn(panel),
+                bet_rect=QRectF(),
+                dealer_pos=drawn(panel).center(),
+            )
+            for (player, panel, _area), cards in zip(places, self._card_areas(dealt, panels, half), strict=True)
+        }
+        height = 44.0
+        return ReplayLayout(
+            table_rect=drawn(QRectF(-half.x(), -half.y(), 2 * half.x(), 2 * half.y())),
+            board_rect=drawn(QRectF(-142, -58, 284, 110)),
+            pot_rect=drawn(QRectF(-80, 18, 160, 32)),
+            timeline_rect=QRectF(),
+            card_width=round(height * 0.72 * scale),
+            card_height=round(height * scale),
+            card_spacing=height * 0.72 * scale,
+            seats=seats,
+        )
 
     @staticmethod
     def _font(painter: QPainter, pixels: float, *, bold: bool = False) -> QFont:
@@ -385,19 +494,7 @@ class HandTable(QWidget):
         painter.drawText(below, Qt.AlignmentFlag.AlignCenter, self._pot_text())
 
     def _draw_seats(self, painter: QPainter, half: QPointF, colors: Mapping[str, str]) -> None:
-        from fpdb_3_legacy.GuiReplayer import order_players_clockwise, seat_anchors
-
-        players = order_players_clockwise(self._frame.players, self.steps.hero)  # type: ignore[union-attr]
-        crowded = len(players) >= CROWDED
-        box = QSize(104, 42) if crowded else QSize(122, 46)
-        reach = QPointF(half.x() - box.width() / 2 - 4, half.y() - box.height() / 2 - 4)
-        panels = []
-        for anchor in seat_anchors(len(players)):
-            panel = QRectF(0, 0, box.width(), box.height())
-            panel.moveCenter(QPointF(anchor.x * reach.x(), anchor.y * reach.y()))
-            panels.append(panel)
-        areas = self._card_areas([self._cards_of(player) for player in players], panels, half)
-        for player, panel, area in zip(players, panels, areas, strict=True):
+        for player, panel, area in self._places(half):
             cards = self._draw_hole_cards(painter, player, panel, area, colors)
             self._draw_panel(painter, player, panel, colors)
             self._draw_money(painter, player, panel, cards, colors)
@@ -469,6 +566,21 @@ class HandTable(QWidget):
             shown = QFontMetricsF(font).elidedText(line, Qt.TextElideMode.ElideRight, inner.width())
             painter.drawText(inner, Qt.AlignmentFlag.AlignHCenter | align, shown)
 
+    def _clear_of_cover(self, pill: QRectF) -> QRectF:
+        """A bet moved toward the middle until no window of the HUD lies on it."""
+        covered = self.covered()
+        if not covered:
+            return pill
+        scale, _half = self._measure()
+        middle = QPointF(self.width() / 2, self.height() / 2)
+        taken = [QRectF((rect.topLeft() - middle) / scale, rect.size() / scale) for rect in covered]
+        for step in range(13):
+            moved = QRectF(pill)
+            moved.moveCenter(pill.center() * (1 - step * 0.05))
+            if not any(moved.intersects(rect) for rect in taken):
+                return moved
+        return pill
+
     def _draw_money(
         self, painter: QPainter, player: Any, panel: QRectF, cards: QRectF, colors: Mapping[str, str]
     ) -> None:
@@ -490,7 +602,7 @@ class HandTable(QWidget):
             font = self._font(painter, 14, bold=True)
             painter.setFont(font)
             width = QFontMetricsF(font).horizontalAdvance(text) + 30
-            pill = QRectF(spot.x() - width / 2, spot.y() - 11, width, 22)
+            pill = self._clear_of_cover(QRectF(spot.x() - width / 2, spot.y() - 11, width, 22))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(0, 0, 0, 110))
             painter.drawRoundedRect(pill, 11, 11)
@@ -502,7 +614,9 @@ class HandTable(QWidget):
             painter.setPen(QColor("#ffffff"))
             painter.drawText(pill.adjusted(20, 0, -6, 0), Qt.AlignmentFlag.AlignCenter, text)
         if str(player.seat) == str(getattr(self.steps.hand, "buttonpos", "")):  # type: ignore[union-attr]
-            side = panel.right() if panel.center().x() < 0 else panel.left()
+            # Toward the middle, unless that is where the HUD puts its windows.
+            inward = self.room.isNull()
+            side = panel.right() if (panel.center().x() < 0) == inward else panel.left()
             disc = QRectF(side - 9, panel.center().y() - 9, 18, 18)
             painter.setPen(QPen(QColor("#9aa1a8"), 1))
             painter.setBrush(QColor("#ffffff"))

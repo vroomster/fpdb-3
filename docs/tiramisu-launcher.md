@@ -135,7 +135,8 @@ size, the colours, the build that drew it and a fingerprint of each layer. No pa
 **Open fpdb with this skin** opens the real replayer, in a test profile of its own. That
 profile has no hands at first: **Add invented hands** makes some, with fpdb's demo
 generator. After changing an SVG, reopen the replayer window to see it. The skin goes to
-that one fpdb only: your settings and your own fpdb keep the table they have.
+that one fpdb only: your settings and your own fpdb keep the table they have. The replayer's
+window now draws its own card table without skins, so look at the skin in the workshop's picture.
 
 Checking, drawing and inventing hands need a source copy that has the skin check. A
 packaged build can still be opened with a skin when it knows table skins.

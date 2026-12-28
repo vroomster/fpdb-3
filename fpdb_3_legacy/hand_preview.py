@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fpdb_3_legacy.hand_table import HandSteps, HandTable, card_strip, hand_amount
+from fpdb_3_legacy.hand_table import POSITION_NAMES, HandSteps, HandTable, card_strip, hand_amount
 from fpdb_3_legacy.i18n import N_
 from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.localized_formats import format_utc_datetime
@@ -45,22 +45,6 @@ ACTIONS_BESIDE_TABLE = 800
 ACTIONS_WIDTH = 270
 #: How long a step stays on the table while the hand plays.
 STEP_MS = 1000
-
-#: The positions as the hands store them, and as players call them.
-POSITION_NAMES = {
-    "S": "SB",
-    "B": "BB",
-    "0": "BTN",
-    "1": "CO",
-    "2": "HJ",
-    "3": "LJ",
-    "4": "MP",
-    "5": "MP",
-    "6": "UTG",
-    "7": "UTG",
-    "8": "Other",
-    "9": "Unknown",
-}
 
 _STREETS = {
     "PREFLOP": N_("Preflop"),
