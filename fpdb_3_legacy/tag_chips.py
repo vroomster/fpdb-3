@@ -62,7 +62,9 @@ class TagChipRow(QWidget):  # pylint: disable=too-many-instance-attributes  # on
         # A pane is narrow and a language may be long: the row shrinks and its labels
         # elide rather than pushing the controls beside it out of their parent (#1083).
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.setMinimumWidth(0)
+        # One pixel, not none: Qt reads 0 as unset, and then holds a row shown on its own
+        # at least as wide as its full text. The height stays the layout's to decide.
+        self.setMinimumWidth(1)
         self._apply_style()
         self.set_tags(())
 
