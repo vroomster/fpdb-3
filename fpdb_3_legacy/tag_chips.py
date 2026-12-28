@@ -10,7 +10,7 @@ from collections.abc import Sequence
 
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QResizeEvent
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLayout, QSizePolicy, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QWidget
 
 from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.tag_icons import ICON_PX, tag_icon, theme_colors
@@ -54,8 +54,6 @@ class TagChipRow(QWidget):  # pylint: disable=too-many-instance-attributes  # on
         self._layout = QHBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(4)
-        # Shown on its own, a row would otherwise be held at least as wide as its full text.
-        self._layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         self._labels: list[QLabel] = []
         self._full_names: list[str] = []
         self._more: QLabel | None = None
@@ -64,7 +62,9 @@ class TagChipRow(QWidget):  # pylint: disable=too-many-instance-attributes  # on
         # A pane is narrow and a language may be long: the row shrinks and its labels
         # elide rather than pushing the controls beside it out of their parent (#1083).
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.setMinimumWidth(0)
+        # One pixel, not none: Qt reads 0 as unset, and then holds a row shown on its own
+        # at least as wide as its full text. The height stays the layout's to decide.
+        self.setMinimumWidth(1)
         self._apply_style()
         self.set_tags(())
 
