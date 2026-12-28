@@ -57,7 +57,8 @@ from fpdb_3_legacy.hand_annotation_actions import AnnotationActions
 from fpdb_3_legacy.hand_annotation_metadata import shared_tag_ids
 from fpdb_3_legacy.hand_bookmark_batch_ui import selected_hand_ids as selected_ids_of
 from fpdb_3_legacy.hand_bookmark_filters import build_bookmark_clauses
-from fpdb_3_legacy.hand_bookmarks import HandBookmarkRepository
+from fpdb_3_legacy.hand_bookmarks import REVIEW_UNREVIEWED, HandBookmarkRepository
+from fpdb_3_legacy.hand_preview import POSITION_NAMES, HandPreview, ListAndHand
 from fpdb_3_legacy.hand_review_dialog import add_review_action
 from fpdb_3_legacy.hand_review_filter import FILTER_ALL, ReviewFilterDraft
 from fpdb_3_legacy.hand_share_dialog import add_share_actions
@@ -218,7 +219,13 @@ class TourHandViewer(QSplitter):
         # A tag set while the list is open can change who matches the filter; the hands
         # are read again once the list closes, because a reload takes the list with it.
         self._population_due = False
-        self.report_layout.set_results(self.view)  # the stretch goes to the hands, not the bar (#1084)
+        # The list, and the selected hand on a table beside it, as in the cash viewer.
+        self.hands: dict[int, Any] = {}
+        self.preview = HandPreview(self.render_cards)
+        self.preview.replayRequested.connect(lambda: self.open_in_replayer(self.preview.hand_id))
+        self.preview.reviewRequested.connect(self._mark_shown_hand_to_review)
+        self.results = ListAndHand(self.view, self.preview)
+        self.report_layout.set_results(self.results)  # the stretch goes to the hands, not the bar (#1084)
         # The quick filters go under the results, as they do in the cash viewer, so the
         # results keep starting one layout spacing below the applied-filter bar (#1086).
         self.handsVBox.addWidget(self._quick_filters())
@@ -463,6 +470,8 @@ class TourHandViewer(QSplitter):
             columns.fit()
         else:
             self.view.resizeColumnsToContents()
+        if (results := getattr(self, "results", None)) is not None:
+            results.share()
 
     def addHandRow(self, handid, hand) -> None:
         hero = hand.hero or self.filters.get_hero_for_site(hand.sitename, hand)
@@ -693,8 +702,12 @@ class TourHandViewer(QSplitter):
         return card_filter.get(abbr, False)
 
     def row_activated(self, index) -> None:
+        self.open_in_replayer(index.sibling(index.row(), self.colnum["HandId"]).data())
+
+    def open_in_replayer(self, hand_id: Any) -> None:
+        """Play the hand in the replayer, among the hands of the list."""
         try:
-            hand_id = int(index.sibling(index.row(), self.colnum["HandId"]).data())
+            hand_id = int(hand_id)
             # The rows as the table shows them: its sort and card filter, like the Hand Viewer (#941).
             handlist = self.displayed_hand_ids()
             hand_index = handlist.index(hand_id)
@@ -935,6 +948,48 @@ class TourHandViewer(QSplitter):
         # list a menu opened on an unselected hand.
         self.row_tags.setEnabled(bool(self._annotation_targets()))
         self._say_what_the_targets_carry()
+        self._show_selected_hand()
+
+    def _shown_hand_id(self) -> int | None:
+        """The hand beside the list: the current row, or the first one selected."""
+        selected = self.selected_hand_ids()
+        index = self.view.currentIndex()
+        current = index.sibling(index.row(), self.colnum["HandId"]).data() if index.isValid() else None
+        if current is not None and int(current) in selected:
+            return int(current)
+        return selected[0] if selected else None
+
+    def _show_selected_hand(self) -> None:
+        """Put the selected hand on the table beside the list; nothing when no row is selected."""
+        preview = getattr(self, "preview", None)
+        if preview is None:
+            return
+        hand_id = self._shown_hand_id()
+        hand = self.hands.get(hand_id) if hand_id is not None else None
+        try:
+            hero = (hand.hero or self.filters.get_hero_for_site(hand.sitename, hand)) if hand is not None else None
+            if not hero:
+                preview.clear()
+                return
+            preview.show_hand(
+                hand,
+                hero,
+                lambda position: POSITION_NAMES.get(str(position), str(position)),
+                to_review=self.annotations.review_status_of(hand_id) == REVIEW_UNREVIEWED,
+                hand_id=hand_id,
+            )
+        except Exception:  # noqa: BLE001 - a hand that cannot be shown must not break the list
+            log.exception("Could not show hand %s beside the list", hand_id)
+            preview.clear()
+
+    def _mark_shown_hand_to_review(self) -> None:
+        """Put the hand on the list to review: a favorite is on it until marked reviewed."""
+        hand_id = self.preview.hand_id
+        if hand_id is None:
+            return
+        # Marking can read the list again, which then shows another hand.
+        if self.annotations.mark_to_review(hand_id) and self.preview.hand_id == hand_id:
+            self.preview.set_to_review(self.annotations.review_status_of(hand_id) == REVIEW_UNREVIEWED)
 
     def _say_what_the_targets_carry(self) -> None:
         """Mark the tags every target carries, from the metadata the column holds."""

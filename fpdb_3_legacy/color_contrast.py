@@ -177,7 +177,7 @@ THEME_TEXT_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("accent_text", "window", TEXT_MIN),
     ("accent_text", "app_header", TEXT_MIN),
     # Text on the selection, a checked button, and the table header, hovered or not.
-    ("highlighted_text", "selection", TEXT_MIN),
+    ("selection_text", "selection", TEXT_MIN),
     ("highlighted_text", "accent", TEXT_MIN),
     ("table_header_text", "table_header", TEXT_MIN),
     ("table_header_text", "table_header_hover", TEXT_MIN),

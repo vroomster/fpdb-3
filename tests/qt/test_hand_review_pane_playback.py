@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 
 from fpdb_3_legacy.GuiReplayer import GuiReplayer
 from fpdb_3_legacy.hand_bookmarks import HandBookmarkRepository
@@ -155,16 +155,13 @@ def test_another_hand_closes_the_note_editor(qtbot, replayer, hands) -> None:
 
 
 def test_the_review_controls_take_no_room_from_the_table(qtbot, replayer) -> None:
-    """#977: they share the street row, whose height is the one its buttons already had."""
+    """#977: they stand beside the title, whose two lines are taller."""
     for size in ((1800, 1080), (900, 620)):
         replayer.resize(*size)
         qtbot.waitUntil(lambda: replayer.review_pane.height() > 0)
         pane = replayer.review_pane
-        street = next(iter(replayer.streetButtons.values()))
-        assert pane.height() <= street.height()
-        assert street.y() <= pane.y() and pane.geometry().bottom() <= street.geometry().bottom()
         assert pane.geometry().right() <= replayer.rect().right()
-        assert pane.x() > max(b.geometry().right() for b in replayer.streetButtons.values())
+        assert pane.x() > replayer.title_label.geometry().right()
         before = replayer.canvas.height()
         pane.hide()
         replayer.layout().activate()
@@ -173,20 +170,20 @@ def test_the_review_controls_take_no_room_from_the_table(qtbot, replayer) -> Non
         replayer.layout().activate()
 
 
-def test_the_streets_stay_centred_whatever_tags_the_hand_carries(qtbot, replayer) -> None:
+def test_the_streets_stay_put_whatever_tags_the_hand_carries(qtbot, replayer) -> None:
     replayer.resize(1400, 900)
     repo = HandBookmarkRepository(replayer.db)
 
-    def centre() -> float:
+    def places() -> list[QPoint]:
         replayer.layout().activate()
-        buttons = list(replayer.streetButtons.values())
-        return (buttons[0].x() + buttons[-1].geometry().right()) / 2
+        return [button.mapTo(replayer, QPoint(0, 0)) for button in replayer.streetButtons.values()]
 
-    middle = replayer.width() / 2
-    assert abs(centre() - middle) <= 2
+    qtbot.wait(50)
+    before = places()
     for tag in repo.list_tags()[:3]:
         replayer.review_pane._tag_toggled(tag.id, True)  # pylint: disable=protected-access
-    qtbot.waitUntil(lambda: abs(centre() - middle) <= 2)
+    qtbot.wait(50)
+    assert places() == before
 
 
 def test_a_focused_icon_keeps_the_key_that_presses_it(qtbot, replayer) -> None:

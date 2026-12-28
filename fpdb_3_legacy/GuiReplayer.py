@@ -17,9 +17,8 @@ from __future__ import annotations
 # Note that this now contains the replayer only! The list of hands has been moved to GuiHandViewer by zarturo.
 import itertools
 import os
-import time
 from collections import Counter
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from functools import partial
@@ -29,22 +28,20 @@ from typing import Any
 import defusedxml.ElementTree
 from PySide6.QtCore import QEvent, QMargins, QPointF, QRectF, QSize, QSizeF, Qt, QTimer, Signal
 from PySide6.QtGui import (
+    QAction,
     QColor,
     QFont,
-    QFontMetrics,
-    QImage,
     QKeySequence,
-    QLinearGradient,
     QPaintDevice,
     QPainter,
     QPen,
-    QPixmap,
     QShortcut,
 )
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMenu,
@@ -52,10 +49,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSlider,
-    QSpacerItem,
     QSplitter,
-    QToolButton,
-    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -65,19 +59,17 @@ from fpdb_3_legacy import (
     Card,
     Configuration,
     Database,
-    Deck,
     Hand,
     color_contrast,
-    deck_preferences,
-    replay_skin_preferences,
 )
 from fpdb_3_legacy.action_events import cap_limit_cents, pot_seed_cents
-from fpdb_3_legacy.deck_picker import DeckPickerDialog, deck_display_name
 from fpdb_3_legacy.equity import EquityUnavailableError, calculate_equity, fusion_pockets
+from fpdb_3_legacy.filter_row import ElidedLabel
 from fpdb_3_legacy.hand_review_dialog import HandReviewDialog
 from fpdb_3_legacy.hand_review_pane import HandReviewPane, repository_for
-from fpdb_3_legacy.hand_share import big_blind, game_name, supports_bb_amounts
+from fpdb_3_legacy.hand_share import big_blind, supports_bb_amounts
 from fpdb_3_legacy.hand_share_dialog import HandShareDialog
+from fpdb_3_legacy.hand_table import HandSteps, HandTable, draw_card, position_label
 from fpdb_3_legacy.http_capture_ofc import OFCHand, build_ofc_hand, load_ofc_hand
 from fpdb_3_legacy.hud_day import as_utc, parse_time
 from fpdb_3_legacy.hud_profiles import HudContext
@@ -91,7 +83,7 @@ from fpdb_3_legacy.replay_context import (
     ReplayStep,
     stored_table_size,
 )
-from fpdb_3_legacy.replay_down_cards import DOWN_CARD_DROP, DOWN_CARD_TINT, down_card_slots
+from fpdb_3_legacy.replay_down_cards import down_card_slots
 from fpdb_3_legacy.replay_felt import FeltContour
 from fpdb_3_legacy.replay_history import ACTION, PHASE, phase_heading, replay_history_entries
 from fpdb_3_legacy.replay_history_dialog import ReplayHistoryDialog
@@ -113,14 +105,8 @@ from fpdb_3_legacy.replay_labels import (
     street_label,
     with_all_in,
 )
-from fpdb_3_legacy.replay_skin_picker import ReplaySkinDialog
-from fpdb_3_legacy.replay_skin_renderer import ReplaySkinRenderer, load_skin_renderer
 from fpdb_3_legacy.replay_tourney_header import TourneyHeader, load_tourney_header
-from fpdb_3_legacy.replayer_chip_painter import (
-    ChipFrame,
-)
 from fpdb_3_legacy.replayer_decision import HeroDecision, action_decision, hero_decision
-from fpdb_3_legacy.replayer_money import table_money
 from fpdb_3_legacy.replayer_panel import (
     CallFigures,
     DecisionPanel,
@@ -132,6 +118,7 @@ from fpdb_3_legacy.replayer_panel import (
     icm_section,
     spr_section,
 )
+from fpdb_3_legacy.ring_stats.styles import get_theme_palette
 
 # import L10n
 # _ = L10n.get_translation()
@@ -141,15 +128,21 @@ log = get_logger("gui_replayer")
 
 CARD_HEIGHT = 90
 CARD_WIDTH = 70
+#: The width of a seat's cards from which the HUD is written at the size its profile gives it.
+HUD_CARD_WIDTH = 38
 PLAYER_PANEL_WIDTH = 184
 PLAYER_PANEL_HEIGHT = 50
 CONTROL_RESERVED_HEIGHT = 175
-INSPECTOR_DEFAULT_WIDTH = 370
+INSPECTOR_DEFAULT_WIDTH = 340
 REPLAYER_COMPACT_WIDTH = 1000
 CANVAS_BOTTOM_MARGIN = 12  # under the table in its own canvas: the controls are below it
 HEADER_HEIGHT = 92
 TIMELINE_WIDTH = 280
 TIMELINE_MIN_WINDOW_WIDTH = 1500
+#: From this width on, an Open Face Chinese hand lists its rounds beside the boards.
+OFC_TIMELINE_MIN_WIDTH = 1000
+#: What the table leaves around its seats for the HUD, at the design's size.
+HUD_ROOM = (70, 34)
 TABLE_MARGIN = 28
 CARD_SPACING_RATIO = 0.52
 MAX_VISIBLE_HOLE_CARDS = 7
@@ -659,15 +652,6 @@ def full_hand_count(category: str) -> int:
     return visible_hole_card_count(category, None, final_frame=True)
 
 
-def card_pixmap(view: Any, card_index: int, drawn_width: float) -> QPixmap:
-    """The picture of a card drawn ``drawn_width`` wide, without its decoration when that is small (#1192)."""
-    deck = getattr(view, "deck_inst", None)
-    if deck is None or not card_index or drawn_width >= CARD_WIDTH:
-        return view.cardImages[card_index]
-    suit, rank = divmod(card_index - 1, 13)
-    return deck.card("hdcs"[suit], rank + 2, drawn_width=drawn_width)
-
-
 def action_colors(action: str | None, highlighted: bool = False) -> tuple[QColor, QColor, QColor]:
     """Return panel, border and accent colors for a player/action state."""
     normalized = (action or "").lower()
@@ -1168,35 +1152,26 @@ def resolve_replayer_db(config, querylist, mainwin, db=None):
     return Database.Database(config, sql=querylist)
 
 
-class ReplayCanvas(QWidget):
-    """The table, painted by the replayer in a widget of its own beside the inspector (#872)."""
+class ReplayCanvas(HandTable):
+    """The card table of the replayer, and the boards of an Open Face Chinese hand."""
 
     def __init__(self, replayer: GuiReplayer) -> None:
         super().__init__(replayer)
         self._replayer = replayer
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumSize(560, 300)
+        self.setMinimumSize(560, 260)
+        self.covered = replayer.hud_rects
 
     def paintEvent(self, event) -> None:  # noqa: N802  # pylint: disable=invalid-name  # Qt API
-        self._replayer.paint_canvas(self)
+        if getattr(self._replayer, "replay_mode", "hand") == "ofc":
+            self._replayer.paint_ofc(self)
+        else:
+            super().paintEvent(event)
 
     def resizeEvent(self, event) -> None:  # noqa: N802  # pylint: disable=invalid-name  # Qt API
         """The seats move with the size of the table, and the HUD beside them."""
         super().resizeEvent(event)
         self._replayer.canvas_resized()
-
-    def event(self, event) -> bool:  # Qt API
-        """A chip stack's tooltip: what it is made of (#948)."""
-        if event.type() == QEvent.Type.ToolTip:
-            text = self._replayer.chip_tooltip_at(event.pos())
-            if text:
-                QToolTip.showText(event.globalPos(), text, self)
-                return True
-            if not self.toolTip():
-                QToolTip.hideText()
-                event.ignore()
-                return True
-        return super().event(event)
 
 
 def _with_shortcut(text: str, key: str) -> str:
@@ -1287,7 +1262,7 @@ class GuiReplayer(QWidget):
 
     def __init__(self, config, querylist, mainwin, handlist, db=None) -> None:
         QWidget.__init__(self, None)
-        self.resize(1800, 1080)
+        self.resize(1440, 900)
         # A half-screen replay keeps its table usable by folding the inspector.
         # The folded strip, splitter and margins leave at least 560 px for the table.
         self.setMinimumSize(640, 480)
@@ -1297,7 +1272,7 @@ class GuiReplayer(QWidget):
         self.newpot = Decimal()
         self.db = resolve_replayer_db(self.conf, self.sql, mainwin, db)
         self.states: list[Any] = []  # List with all table states.
-        # Which of those states the canvas shows (#1109). The playback slider
+        # Which of those states the table shows (#1109). The playback slider
         # drives it, and a caller can select a frame by index without moving it.
         self.frame_index = 0
         self.handlist = handlist
@@ -1306,7 +1281,6 @@ class GuiReplayer(QWidget):
         self.handidx = 0
         self.Heroes = ""
         self.info = ""  # header line of the hand being replayed
-        self.chips: ChipFrame | None = None  # the chip stacks of the frame on screen (#948)
         # The HUD on the replayed table (#986): the read of its statistics, the
         # windows showing them, and what the hand on screen is asked about.
         self.hud_service: ReplayHudService | None = None
@@ -1314,223 +1288,232 @@ class GuiReplayer(QWidget):
         self.hud_question: ReplayHudQuestion | None = None
         self.hud_refusal = ""
         self._hud_profile_choices: dict[tuple[str, str], str] = {}
+        self.setObjectName("replayerWindow")
         self.setWindowTitle(_("FPDB Hand Replayer"))
+        self.playing = False
+        # The hand being replayed, for sharing; an OFC replay has none. The database
+        # id is kept because the loaded hand does not carry it.
+        self.shared_hand: Any = None
+        self.shared_hero: str | None = None
+        self.shared_hand_id: int | None = None
+        self.shared_tourney_id: int | None = None
+        self.history_dialog: ReplayHistoryDialog | None = None
+        self.replay_blind: Decimal | None = None
 
         self.replayBox = QVBoxLayout()
-        self.replayBox.setContentsMargins(10, 4, 10, 10)
-        self.replayBox.setSpacing(4)
+        self.replayBox.setContentsMargins(20, 14, 20, 14)
+        self.replayBox.setSpacing(10)
         self.setLayout(self.replayBox)
+        self._build_options()
+        self.replayBox.addLayout(self._build_header())
+        self.replayBox.addWidget(self._build_table(), 1)
+        # When the HUD's numbers are from, or why there are none (#986).
+        self.hud_status_label = QLabel("")
+        self.hud_status_label.setObjectName("replayHudStatus")
+        self.hud_status_label.setWordWrap(True)
+        self.hud_status_label.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.hud_status_label.setVisible(False)
+        self.replayBox.addWidget(self.hud_status_label, False)
+        self.replayBox.addLayout(self._build_timeline())
+        self.replayBox.addLayout(self._build_transport())
 
-        # Buttons
-        self.prevButton = QPushButton(_("Prev"))
-        self.prevButton.setToolTip(_with_shortcut(_("Previous action"), "←"))
-        self.prevButton.clicked.connect(self.prev_clicked)
-        self.prevButton.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._compact_layout: bool | None = None
+        self._sync_compact_layout()
+        self._apply_replayer_style()
+        self._install_shortcuts()
+        # The window itself holds the keyboard. Without it Qt gives it to the first icon
+        # Tab reaches, and Space would favorite the hand instead of playing it (#977).
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setFocus()
+        self.show()
 
-        self.startButton = QPushButton(_("Start"))
-        self.startButton.setToolTip(_with_shortcut(_("Start of the hand"), "Home"))
-        self.startButton.clicked.connect(self.start_clicked)
-        self.startButton.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    # -- the parts of the window -------------------------------------------
 
-        self.endButton = QPushButton(_("End"))
-        self.endButton.setToolTip(_with_shortcut(_("End of the hand"), "End"))
-        self.endButton.clicked.connect(self.end_clicked)
-        self.endButton.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    def _option(self, label: str, tip: str = "", *, checked: bool = False) -> QAction:
+        """An on/off choice of the More menu."""
+        action = QAction(label, self)
+        action.setCheckable(True)
+        action.setChecked(checked)
+        action.setToolTip(tip)
+        self.moreOptionsMenu.addAction(action)
+        return action
 
-        self.playPauseButton = QPushButton(_("Play"))
-        self.playPauseButton.setToolTip(_with_shortcut(_("Play or pause"), _("Space")))
-        self.playPauseButton.clicked.connect(self.play_clicked)
-        self.playPauseButton.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    def _build_options(self) -> None:
+        """What is not needed to follow a hand, behind one button."""
+        self.moreOptionsButton = QPushButton(_("More options…"), self)
+        self.moreOptionsButton.setObjectName("replayerMoreOptions")
+        self.moreOptionsButton.setToolTip(_("Secondary replay controls and table options"))
+        self.moreOptionsButton.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.moreOptionsMenu = QMenu(self.moreOptionsButton)
+        self.moreOptionsMenu.setToolTipsVisible(True)
+        self.moreOptionsButton.setMenu(self.moreOptionsMenu)
 
-        self.nextButton = QPushButton(_("Next"))
-        self.nextButton.setToolTip(_with_shortcut(_("Next action"), "→"))
-        self.nextButton.clicked.connect(self.next_clicked)
-        self.nextButton.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.autoPlayBox = self._option(
+            _("Auto-play hands"), _("While playing, go on to the next hand once this one is over"), checked=True
+        )
+        self.showCards = self._option(
+            _("Hide Cards"), _("Keep the other players' cards face down until the hand is over"), checked=True
+        )
+        self.showCards.toggled.connect(self._hidden_cards_changed)
+        # Amounts in big blinds rather than money or chips (#824, after thecrawler1's
+        # fork); remembered between sessions, and only offered for a hand that has one.
+        self.bb_amounts_box = self._option(
+            _("Big blinds"), _("Show stacks, bets and pots in big blinds"), checked=self._remembered_bb_amounts()
+        )
+        self.bb_amounts_box.setEnabled(False)
+        self.bb_amounts_box.toggled.connect(self.bb_amounts_toggled)
+        # Decision metrics (#826): the hero's by default, every player's on demand.
+        self.all_decisions = self._option(
+            _("Odds for all players"),
+            _("Show SPR, bet sizing, pot odds, MDF and fold equity for every player, not only the hero"),
+        )
+        self.all_decisions.toggled.connect(self._decision_options_changed)
+        # The decision panel's pot breakdown, models and assumptions (#872).
+        self.detailed_analysis = self._option(
+            _("Detailed analysis"),
+            _("Also show the pot odds ratio, the pot breakdown, MDF and fold equity, and each figure's assumptions"),
+        )
+        self.detailed_analysis.toggled.connect(self._decision_options_changed)
+        self.moreOptionsMenu.addSeparator()
+        # The hand's phases and actions, each one a click away (#825, after
+        # thecrawler1's fork); also opened and closed with A.
+        self.history_button = self.moreOptionsMenu.addAction(_("History..."))
+        self.history_button.setToolTip(_("List the hand's actions and jump to one of them (A)"))
+        self.history_button.setEnabled(False)
+        self.history_button.triggered.connect(self.history_clicked)
+        # The tournament's prizes, to enter, correct or forget; the inspector asks for
+        # them only on an all-in it cannot price yet (#446).
+        self.payouts_action = self.moreOptionsMenu.addAction(_("Payouts..."))
+        self.payouts_action.setToolTip(_("Enter or change the prizes of this tournament"))
+        self.payouts_action.setEnabled(False)
+        self.payouts_action.triggered.connect(self.payouts_clicked)
+        # Built each time it opens: loading a hand changes the selector with its
+        # signals blocked, and the list itself is repopulated, so a menu filled
+        # once would name a profile the HUD no longer uses.
+        self._hud_profile_menu = self.moreOptionsMenu.addMenu(_("HUD profile"))
+        self._hud_profile_menu.aboutToShow.connect(self._fill_hud_profile_menu)
 
+    def _button(self, label: str, tip: str, clicked: Any, name: str = "") -> QPushButton:
+        button = QPushButton(label)
+        button.setToolTip(tip)
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        button.clicked.connect(clicked)
+        if name:
+            button.setObjectName(name)
+        return button
+
+    def _build_header(self) -> QHBoxLayout:
+        """The hand's name and place, and what can be done with it."""
+        self.title_label = ElidedLabel()
+        self.title_label.setObjectName("replayerTitle")
+        self.step_label = ElidedLabel()
+        self.step_label.setObjectName("replayerStep")
+        for label in (self.title_label, self.step_label):
+            label.setMinimumWidth(80)
+        words = QVBoxLayout()
+        words.setSpacing(2)
+        words.addWidget(self.title_label)
+        words.addWidget(self.step_label)
+        # Favorite, tags, note and review status of the stored hand (#977).
+        self.review_pane = HandReviewPane(repository_for(self.db))
+        self.review_pane.annotations_changed.connect(self.annotations_changed)
+        self.review_pane.busy_changed.connect(self._review_dialog_busy)
+        self.review_pane.stay_paused.connect(self._keep_playback_paused)
+        self._resume_after_review = False
+        self.shareButton = self._button(
+            _("Share..."), _("Copy or save this hand as text, Markdown or forum code"), self.share_clicked
+        )
+        self.shareButton.setEnabled(False)
+        # Solver review of the hand's preflop in PreflopAdvisor (#328).
+        self.reviewButton = self._button(
+            _("Solver review..."), _("Send this hand's preflop decisions to PreflopAdvisor"), self.review_clicked
+        )
+        self.reviewButton.setEnabled(False)
+        # The same two in the menu, for the window too narrow to show them.
+        self._compact_actions = [
+            self.moreOptionsMenu.addAction(button.text(), button.click) for button in (self.shareButton, self.reviewButton)
+        ]
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        header.addLayout(words, 1)
+        for widget in (self.review_pane, self.shareButton, self.reviewButton, self.moreOptionsButton):
+            header.addWidget(widget)
+        return header
+
+    def _build_table(self) -> QSplitter:
+        """The table and, beside it, the inspector: the decision and the actions so far (#872).
+
+        The table is never covered; the inspector can be resized or folded to a strip.
+        """
+        self.canvas = ReplayCanvas(self)
+        self.canvas.hide_others = self.showCards.isChecked()
+        self.inspector = ReplayInspector()
+        self.inspector.seek_requested.connect(self.inspector_seek)
+        self.inspector.detailed_toggled.connect(self.detailed_analysis.setChecked)
+        self.inspector.collapsed_changed.connect(self.inspector_collapsed)
+        self.inspector.action_requested.connect(self.inspector_action)
+        self.inspector.chip_graph_clicked.connect(self.chip_graph_requested)
+        self.chip_series: ChipSeries | None = None
+        self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.main_splitter.setObjectName("replayerSplitter")
+        self.main_splitter.setChildrenCollapsible(False)
+        self.main_splitter.setHandleWidth(12)
+        self.main_splitter.addWidget(self.canvas)
+        self.main_splitter.addWidget(self.inspector)
+        self.main_splitter.setStretchFactor(0, 1)
+        self.main_splitter.setStretchFactor(1, 0)
+        self.main_splitter.setSizes([900, INSPECTOR_DEFAULT_WIDTH])
+        self._inspector_open_width = INSPECTOR_DEFAULT_WIDTH
+        self._inspector_auto_collapsed = False
+        self.main_splitter.splitterMoved.connect(self._inspector_resized)
+        return self.main_splitter
+
+    def _build_timeline(self) -> QHBoxLayout:
+        """The streets, each a click away, and the slider over every step."""
+        self.streetButtons: dict[str, QPushButton] = {}
+        self.buttonBox = QHBoxLayout()
+        self.buttonBox.setSpacing(6)
+        self._street_row = self._scrollable_row(self.buttonBox, "replayerStreetScroll")
+        self.stateSlider = QSlider(Qt.Orientation.Horizontal)
+        self.stateSlider.valueChanged.connect(self.slider_changed)
+        self.stateSlider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.stateSlider.setMinimumWidth(160)
+        row = QHBoxLayout()
+        row.setSpacing(16)
+        row.addWidget(self._street_row, 4)
+        row.addWidget(self.stateSlider, 1)
+        return row
+
+    def _build_transport(self) -> QGridLayout:
+        """The other hands of the list, the steps of this one, and how the replay looks."""
         # Moving through the hand list, and playing it from one hand to the next.
-        self.prevHandButton = QPushButton(_("|< Hand"))
-        self.prevHandButton.setToolTip(_with_shortcut(_("Previous hand"), "↓"))
-        self.prevHandButton.clicked.connect(self.prev_hand_clicked)
-        self.prevHandButton.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-        self.nextHandButton = QPushButton(_("Hand >|"))
-        self.nextHandButton.setToolTip(_with_shortcut(_("Next hand"), "↑"))
-        self.nextHandButton.clicked.connect(self.next_hand_clicked)
-        self.nextHandButton.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-        self.autoPlayBox = QCheckBox(_("Auto-play hands"))
-        self.autoPlayBox.setToolTip(_("While playing, go on to the next hand once this one is over"))
-        self.autoPlayBox.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.autoPlayBox.setChecked(True)
+        self.prevHandButton = self._button(
+            _("Previous hand"), _with_shortcut(_("Previous hand"), "↓"), self.prev_hand_clicked
+        )
+        self.nextHandButton = self._button(_("Next hand"), _with_shortcut(_("Next hand"), "↑"), self.next_hand_clicked)
+        self.prevButton = self._button(_("Prev"), _with_shortcut(_("Previous action"), "←"), self.prev_clicked)
+        self.playPauseButton = self._button(
+            _("Play"), _with_shortcut(_("Play or pause"), _("Space")), self.play_clicked, "primaryButton"
+        )
+        self.nextButton = self._button(_("Next"), _with_shortcut(_("Next action"), "→"), self.next_clicked)
 
         self.speed_multiplier = 1.0
         self._showdown_held = False  # the finished hand has had its pause on screen
-        self.speedButtons: dict[float, QPushButton] = {}
-        for key, speed in enumerate(self.SPEEDS, start=1):
-            button = QPushButton(f"{speed:g}x")
-            button.setToolTip(_with_shortcut(_("Playback speed"), str(key)))
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            button.setProperty("streetActive", speed == self.speed_multiplier)
-            button.setProperty("speedPreset", True)
-            button.clicked.connect(lambda _checked=False, s=speed: self.set_speed(s))
-            self.speedButtons[speed] = button
-
-        # Narrower than the other buttons, so the whole row fits the smallest window.
-        for button in (
-            self.prevHandButton,
-            self.startButton,
-            self.prevButton,
-            self.playPauseButton,
-            self.nextButton,
-            self.endButton,
-            self.nextHandButton,
-        ):
-            button.setProperty("transport", True)
-
-        # Control layouts
-        self.playbackBox = QHBoxLayout()
-        self.playbackBox.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.playbackBox.setSpacing(6)
-        self.playbackBox.addWidget(self.prevHandButton)
-        self.playbackBox.addWidget(self.startButton)
-        self.playbackBox.addWidget(self.prevButton)
-        self.playbackBox.addWidget(self.playPauseButton)
-        self.playbackBox.addWidget(self.nextButton)
-        self.playbackBox.addWidget(self.endButton)
-        self.playbackBox.addWidget(self.nextHandButton)
-        self.playbackBox.addSpacing(6)
-        self.playbackBox.addWidget(self.autoPlayBox)
-        self.playbackBox.addSpacing(6)
-        for button in self.speedButtons.values():
-            self.playbackBox.addWidget(button)
-
-        # The streets, centred, and the review icons at the end of the row (#977).
-        self.buttonBox = QHBoxLayout()
-        self.buttonBox.setSpacing(6)
-
-        self.buttonBox2 = QHBoxLayout()
-        self.buttonBox2.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.buttonBox2.setSpacing(12)
-
-        self.showCards = QCheckBox(_("Hide Cards"))
-        self.showCards.setChecked(True)
-        self.showCards.toggled.connect(self._hidden_cards_changed)
-        self.buttonBox2.addWidget(self.showCards)
-
-        # Amounts in big blinds rather than money or chips (#824, after thecrawler1's
-        # fork); remembered between sessions, and only offered for a hand that has one.
-        self.replay_blind: Decimal | None = None
-        self.bb_amounts_box = QCheckBox(_("Big blinds"))
-        self.bb_amounts_box.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.bb_amounts_box.setChecked(self._remembered_bb_amounts())
-        self.bb_amounts_box.setEnabled(False)
-        self.bb_amounts_box.setToolTip(_("Show stacks, bets and pots in big blinds"))
-        self.bb_amounts_box.toggled.connect(self.bb_amounts_toggled)
-        self.buttonBox2.addWidget(self.bb_amounts_box)
-
-        # Decision metrics (#826): the hero's by default, every player's on demand.
-        self.all_decisions = QCheckBox(_("Odds for all players"))
-        self.all_decisions.setToolTip(
-            _("Show SPR, bet sizing, pot odds, MDF and fold equity for every player, not only the hero")
-        )
-        self.all_decisions.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.all_decisions.toggled.connect(self._decision_options_changed)
-        self.buttonBox2.addWidget(self.all_decisions)
-
-        # The decision panel's pot breakdown, models and assumptions (#872).
-        self.detailed_analysis = QCheckBox(_("Detailed analysis"))
-        self.detailed_analysis.setToolTip(
-            _("Also show the pot odds ratio, the pot breakdown, MDF and fold equity, and each figure's assumptions")
-        )
-        self.detailed_analysis.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.detailed_analysis.toggled.connect(self._decision_options_changed)
-        self.buttonBox2.addWidget(self.detailed_analysis)
-
-        self.deckLabel = QLabel(_("Deck:"))
-        self.deckLabel.setStyleSheet("font-weight: 600; color: #9aa5ad; margin-left: 10px;")
-        self.buttonBox2.addWidget(self.deckLabel)
-
-        # The preferred face and back resolve through the shared precedence
-        # (#1187): per-screen override, then the opt-in shared choice, then
-        # the current behaviour (the hud_ui node for the faces, the default
-        # back) — so an upgrade changes nothing until the user opts in.
-        choice = deck_preferences.resolve_deck_choice(self.conf, deck_preferences.REPLAYER)
-        self.deckType = choice.face
-        self.deckBack = choice.back
-        self.deckTypeCombo = QComboBox()
-        self.deckTypeCombo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.deckTypeCombo.setToolTip(_("Card deck"))
-        self._populate_deck_selector()
-        self.deckTypeCombo.currentIndexChanged.connect(self._deck_combo_changed)
-        self.deckTypeCombo.setMaximumWidth(140)
-        self.buttonBox2.addWidget(self.deckTypeCombo)
-
-        # Unchecked by default and not persisted: the safe default is a
-        # per-screen override; checking writes the shared hud_ui node instead.
-        self.deckShareAll = QCheckBox(_("Apply to all screens"))
-        self.deckShareAll.setToolTip(_("Write the choice to the shared card deck setting instead of this screen only"))
-        self.deckShareAll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.buttonBox2.addWidget(self.deckShareAll)
-
-        self.deckPreview = QLabel()
-        self.deckPreview.setObjectName("deckPreviewLabel")
-        self.deckPreview.setFixedSize(72, 38)
-        self.deckPreview.setToolTip(_("Current card deck preview"))
-        self.buttonBox2.addWidget(self.deckPreview)
-
-        # Full deck preferences — face AND back, with reset — in a dialog
-        # (#1187): the combo above is only the quick face switcher.
-        self.deckPrefsButton = QPushButton(_("Deck preferences…"))
-        self.deckPrefsButton.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.deckPrefsButton.clicked.connect(self._open_deck_preferences)
-        self.buttonBox2.addWidget(self.deckPrefsButton)
-
-        # The table's own look (#1114), apart from the deck: each keeps its choice
-        # when the other changes.
-        self.skinButton = QPushButton(_("Table skin…"))
-        self.skinButton.setToolTip(_("Choose how the table is drawn"))
-        self.skinButton.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.skinButton.clicked.connect(self._open_skin_preferences)
-        self.buttonBox2.addWidget(self.skinButton)
-
-        # The hand's phases and actions, each one a click away (#825, after
-        # thecrawler1's fork); also opened and closed with A.
-        self.history_dialog: ReplayHistoryDialog | None = None
-        self.history_button = QPushButton(_("History..."))
-        self.history_button.setToolTip(_("List the hand's actions and jump to one of them (A)"))
-        self.history_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.history_button.setEnabled(False)
-        self.history_button.clicked.connect(self.history_clicked)
-        self.buttonBox2.addWidget(self.history_button)
-
-        # The hand being replayed, for sharing; an OFC replay has none.
-        self.shared_hand: Any = None
-        self.shared_hero: str | None = None
-        self.shareButton = QPushButton(_("Share..."))
-        self.shareButton.setToolTip(_("Copy or save this hand as text, Markdown or forum code"))
-        self.shareButton.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.shareButton.setEnabled(False)
-        self.shareButton.clicked.connect(self.share_clicked)
-        self.buttonBox2.addWidget(self.shareButton)
-
-        # Solver review of the hand's preflop in PreflopAdvisor (#328); the
-        # database id is kept because the loaded hand does not carry it.
-        self.shared_hand_id: int | None = None
-        self.reviewButton = QPushButton(_("Solver review..."))
-        self.reviewButton.setToolTip(_("Send this hand's preflop decisions to PreflopAdvisor"))
-        self.reviewButton.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.reviewButton.setEnabled(False)
-        self.reviewButton.clicked.connect(self.review_clicked)
-        self.buttonBox2.addWidget(self.reviewButton)
-
-        # The payout structure ICM prices the hand with (#446), for a stored tournament hand.
-        self.shared_tourney_id: int | None = None
-        self.payoutsButton = QPushButton(_("Payouts..."))
-        self.payoutsButton.setToolTip(_("Enter or apply this tournament's payout structure, for ICM"))
-        self.payoutsButton.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.payoutsButton.setEnabled(False)
-        self.payoutsButton.clicked.connect(self.payouts_clicked)
-        self.buttonBox2.addWidget(self.payoutsButton)
+        self.speedButton = QPushButton()
+        self.speedButton.setObjectName("replayerSpeed")
+        self.speedButton.setToolTip(_with_shortcut(_("Playback speed"), "1-4"))
+        self.speedButton.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        speeds = QMenu(self.speedButton)
+        self.speedButton.setMenu(speeds)
+        # The same speeds in the More menu, for the window too narrow for this button.
+        self._speed_menu_action = self.moreOptionsMenu.addMenu(speeds)
+        self._speed_menu_action.setText(_("Playback speed"))
+        self.speed_actions: dict[float, QAction] = {}
+        for speed in self.SPEEDS:
+            action = speeds.addAction(f"{speed:g}x", partial(self.set_speed, speed))
+            action.setCheckable(True)
+            self.speed_actions[speed] = action
+        self.set_speed(self.speed_multiplier)
 
         # The HUD of the tables on the replayed one (#986): its own windows, with
         # the statistics each player had *before* this hand was dealt. Off by
@@ -1540,9 +1523,7 @@ class GuiReplayer(QWidget):
             _("Show your HUD on the replayed table, with the statistics each player had before this hand was dealt")
         )
         self.dynamic_hud_box.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.dynamic_hud_box.setChecked(False)
         self.dynamic_hud_box.toggled.connect(self.dynamic_hud_toggled)
-
         # The profiles are the HUD's own stat sets, so the selector offers what
         # Preferences and the HUD editor already offer, in the same names (#758).
         self.hud_profile_combo = QComboBox()
@@ -1559,93 +1540,30 @@ class GuiReplayer(QWidget):
         )
         self.hud_profile_combo.setMaximumWidth(170)
         self.hud_profile_combo.setEnabled(False)
+        self.hud_profile_combo.setVisible(False)
         self.hud_profile_combo.currentTextChanged.connect(self.hud_profile_changed)
         self._populate_hud_profiles()
-        self._setup_compact_options()
 
-        # The two HUD controls join the transport row: the options row below the
-        # table is already as wide as the window at its default size, so a control
-        # added there clipped the deck selector and the last buttons, and a row of
-        # their own would take height away from the table.
-        self.playbackBox.addSpacing(14)
-        self.playbackBox.addWidget(self.dynamic_hud_box)
-        self.playbackBox.addSpacing(4)
-        self.playbackBox.addWidget(self.hud_profile_combo)
-
-        self.stateSlider = QSlider(Qt.Orientation.Horizontal)
-        self.stateSlider.valueChanged.connect(self.slider_changed)
-        self.stateSlider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-        # The table and, beside it, the inspector: the decision and the actions so far (#872).
-        # The table is never covered; the inspector can be resized or folded to a strip.
-        self.canvas = ReplayCanvas(self)
-        self.inspector = ReplayInspector()
-        self.inspector.seek_requested.connect(self.inspector_seek)
-        self.inspector.detailed_toggled.connect(self.detailed_analysis.setChecked)
-        self.inspector.collapsed_changed.connect(self.inspector_collapsed)
-        self.inspector.action_requested.connect(self.inspector_action)
-        self.inspector.chip_graph_clicked.connect(self.chip_graph_requested)
-        self.chip_series: ChipSeries | None = None
-        self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.main_splitter.setObjectName("replayerSplitter")
-        self.main_splitter.setChildrenCollapsible(False)
-        self.main_splitter.setHandleWidth(8)
-        self.main_splitter.addWidget(self.canvas)
-        self.main_splitter.addWidget(self.inspector)
-        self.main_splitter.setStretchFactor(0, 1)
-        self.main_splitter.setStretchFactor(1, 0)
-        self.main_splitter.setSizes([900, INSPECTOR_DEFAULT_WIDTH])
-        self._inspector_open_width = INSPECTOR_DEFAULT_WIDTH
-        self._inspector_auto_collapsed = False
-        self.main_splitter.splitterMoved.connect(self._inspector_resized)
-        self.replayBox.addWidget(self.main_splitter, 1)
-        self.replayBox.addWidget(self.stateSlider, False)
-        # When the HUD's numbers are from, or why there are none (#986).
-        self.hud_status_label = QLabel("")
-        self.hud_status_label.setObjectName("replayHudStatus")
-        self.hud_status_label.setWordWrap(True)
-        self.hud_status_label.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.hud_status_label.setVisible(False)
-        self.replayBox.addWidget(self.hud_status_label, False)
-        # Favorite, tags, note and review status of the stored hand (#977): four icons in
-        # the street row, the one row with room to spare, so the table loses no height.
-        self.review_pane = HandReviewPane(repository_for(self.db))
-        self.review_pane.annotations_changed.connect(self.annotations_changed)
-        self.review_pane.annotations_changed.connect(self._balance_street_row)
-        self.review_pane.busy_changed.connect(self._review_dialog_busy)
-        self.review_pane.stay_paused.connect(self._keep_playback_paused)
-        self._resume_after_review = False
-        self._street_balance = QSpacerItem(0, 0)
-        self.buttonBox.addStretch()
-        self.buttonBox.addWidget(self.review_pane)
-        self.replayBox.addWidget(self._scrollable_row(self.playbackBox, "replayerPlaybackScroll"))
-        self.replayBox.addLayout(self.buttonBox)
-        self.replayBox.addWidget(self._scrollable_row(self.buttonBox2, "replayerOptionsScroll"))
-
-        self.playing = False
-
-        # Fold animation state: {player_name: start_monotonic_time}
-        self._fold_anim: dict[str, Any] = {}
-        self._discard_anim: dict[str, Any] = {}  # player_name -> start time, for draw discard toss
-        self._fold_anim_value: int | None = None  # slider value the current anims belong to
-        self._fold_timer = QTimer()
-        self._fold_timer.timeout.connect(self._fold_tick)
-
-        self.tableImage = None
-        self.playerBackdrop = None
-
-        self.cardImages: list[Any] | None = None
-        self.deck_inst = Deck.Deck(
-            self.conf, deck_type=self.deckType, card_back=self.deckBack, height=CARD_HEIGHT, width=CARD_WIDTH
-        )
-        self._apply_replayer_style()
-        self._update_deck_preview()
-        self._install_shortcuts()
-        # The window itself holds the keyboard. Without it Qt gives it to the first icon
-        # Tab reaches, and Space would favorite the hand instead of playing it (#977).
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setFocus()
-        self.show()
+        sides = []
+        for widgets in (
+            (self.prevHandButton, self.nextHandButton),
+            (self.prevButton, self.playPauseButton, self.nextButton),
+            (self.speedButton, self.dynamic_hud_box, self.hud_profile_combo),
+        ):
+            side = QHBoxLayout()
+            side.setSpacing(8)
+            for widget in widgets:
+                side.addWidget(widget)
+            sides.append(side)
+        sides[0].addStretch()
+        sides[2].insertStretch(0)
+        # The steps stay in the middle, whatever stands at the two ends.
+        row = QGridLayout()
+        for column, side in enumerate(sides):
+            row.addLayout(side, 0, column)
+        row.setColumnStretch(0, 1)
+        row.setColumnStretch(2, 1)
+        return row
 
     def _key_actions(self) -> dict:
         """What each key does, for the window's shortcuts and for ``keyPressEvent``."""
@@ -1708,8 +1626,9 @@ class GuiReplayer(QWidget):
                 log.warning("Could not save the replayer's big-blind setting: %s", exc)
         if getattr(self, "replay_mode", None) == "hand" and self.shared_hand is not None:
             self.info = self._format_hand_info(self.shared_hand)
+        self._sync_header()
+        self.canvas.refresh()
         self._refresh_inspector()
-        self.update()
 
     def _scrollable_row(self, row: QHBoxLayout, name: str) -> QScrollArea:
         """A control row that scrolls sideways instead of clipping its labels (#1176).
@@ -1767,369 +1686,80 @@ class GuiReplayer(QWidget):
                 layout.activate()
         return super().event(event)
 
-    def _ensure_replayer_assets(self) -> None:
-        self.cardwidth = CARD_WIDTH
-        self.cardheight = CARD_HEIGHT
-        if getattr(self, "dealer", None) is None:
-            self.dealer = QImage(os.path.join(self.conf.graphics_path, "dealer.png"))
-        if self.cardImages is None:
-            self.cardImages = [None] * 53
-            suits = ("s", "h", "d", "c")
-            ranks = (14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2)
-            for j in range(13):
-                for i in range(4):
-                    index = Card.cardFromValueSuit(ranks[j], suits[i])
-                    self.cardImages[index] = self.deck_inst.card(suits[i], ranks[j])
-            self.cardImages[0] = self.deck_inst.back()
-
-    def _available_deck_types(self) -> list[str]:
-        # One inventory scan, shared with the loader (Deck): only complete,
-        # valid sets are selectable (#1183).
-        self._deck_inventory = Deck.scan_deck_inventory(os.path.join(self.conf.graphics_path, "cards"))
-        return Deck.available_deck_types(self._deck_inventory)
-
-    def _populate_deck_selector(self) -> None:
-        decks = self._available_deck_types()
-        for deck_id in decks:
-            # The localized display name is what the user sees; the raw id
-            # stays the underlying value (#1187, one vocabulary with the picker).
-            self.deckTypeCombo.addItem(deck_display_name(deck_id), userData=deck_id)
-        # A stale preference resolves to the complete deck actually loaded;
-        # the selector shows that real choice, not the broken request (#1183).
-        self.deckType = Deck.resolve_deck_type(self._deck_inventory, self.deckType)
-        index = self.deckTypeCombo.findData(self.deckType)
-        if index >= 0:
-            self.deckTypeCombo.setCurrentIndex(index)
-
-    def _deck_combo_changed(self, index: int) -> None:
-        """The combo's pick, read back as the raw id held in ``userData`` (#1187)."""
-        deck_type = self.deckTypeCombo.itemData(index)
-        if isinstance(deck_type, str):
-            self._deck_type_changed(deck_type)
-
-    def _persist_deck_choice(self, face: str, back: str | None = None) -> None:
-        """Persist a deck choice (#1187): per-screen overrides by default.
-
-        ``back`` is None for the combo's quick face pick (the back aspect is
-        left untouched) and set for the dialog's explicit face+back choice.
-        With « apply to all screens » checked, the choice goes to the shared
-        hud_ui node instead — what the HUD reads natively and opted-in screens
-        inherit — and the local overrides for the written aspects are cleared
-        so the shared value applies to this screen too. Duck-typed configs
-        without the override setter keep the #1186 shared-node path; the
-        share-all branch requires a writable shared path (``set_deck_type``
-        or ``set_hud_ui_parameters``), otherwise the choice falls back to the
-        local override like an unchecked box.
-
-        The Replayer's face reads the shared node natively (level 3 of
-        ``deck_preferences``), but its back does not: a shared back reaches
-        this screen only through the opt-in token (level 2) or a kept local
-        override (level 1). The share-all dialog path therefore opts this
-        screen into the shared back when it can, and otherwise keeps the
-        back as a local override — never clearing it into thin air, which
-        would silently lose the applied back on reload (Codex P2 on #1278).
-        """
-        share_all = getattr(self, "deckShareAll", None)
-        share_all = bool(share_all is not None and share_all.isChecked())
-        override = getattr(self.conf, "set_deck_override", None)
-        shared = getattr(self.conf, "set_deck_type", None)
-        merge = getattr(self.conf, "set_hud_ui_parameters", None)
-        share_setter = getattr(self.conf, "set_deck_share", None)
-        share_getter = getattr(self.conf, "get_deck_share", None)
-        try:
-            if share_all and (callable(shared) or callable(merge)):
-                can_inherit_back = callable(share_setter) and callable(share_getter)
-                back_reaches_shared = back is not None and callable(merge) and can_inherit_back
-                if callable(override):
-                    if back is None:
-                        override(deck_preferences.REPLAYER, face=None)
-                    else:
-                        # Keep the back locally whenever it cannot reach this
-                        # screen through the shared node, so it is never lost.
-                        keep_back = None if back_reaches_shared else back
-                        override(deck_preferences.REPLAYER, face=None, back=keep_back)
-                if back is None and callable(shared):
-                    shared(face)  # the #1186 setter: hud_ui deck_type + save
-                elif callable(merge):
-                    params = {"deck_type": face}
-                    if back is not None:
-                        params["card_back"] = back
-                    merge(params)  # merges: only the given aspects are written
-                    save = getattr(self.conf, "save", None)
-                    if callable(save):
-                        save()
-                    if back_reaches_shared and callable(share_setter) and callable(share_getter):
-                        # Opt this screen into the shared back so the applied
-                        # choice survives a reload. The face needs no token:
-                        # level 3 already reads the shared node for it.
-                        tokens = set(share_getter())
-                        tokens.add(f"{deck_preferences.REPLAYER}.{deck_preferences.BACK}")
-                        share_setter(tokens)
-                elif callable(shared):
-                    shared(face)  # no merge setter: the back stays local (kept above)
-            elif callable(override):
-                if back is None:
-                    override(deck_preferences.REPLAYER, face=face)
-                else:
-                    override(deck_preferences.REPLAYER, face=face, back=back)
-            elif callable(shared):
-                shared(face)
-        except OSError as exc:
-            # Only the preference could not be written; the replay itself is unaffected.
-            log.warning("Could not save the replayer's deck setting: %s", exc)
-
-    def _apply_deck_choice(self, face: str, back: str) -> None:
-        """Rebuild the deck from an explicit face+back and repaint everything (#1187).
-
-        The face is resolved against the inventory so ``deckType`` stays the
-        deck actually loaded even when a stale preference comes back through
-        the reset path (#1183). Also syncs the combo to the face — the
-        resulting signal re-enters ``_deck_type_changed``, which early-returns
-        because ``deckType`` is already set, so nothing is persisted twice.
-        """
-        inventory = getattr(self, "_deck_inventory", None)
-        if inventory is None:
-            self._deck_inventory = inventory = Deck.scan_deck_inventory(os.path.join(self.conf.graphics_path, "cards"))
-        face = Deck.resolve_deck_type(inventory, face)
-        self.deckType = face
-        self.deckBack = back
-        self.deck_inst = Deck.Deck(self.conf, deck_type=face, card_back=back, height=CARD_HEIGHT, width=CARD_WIDTH)
-        self.cardImages = None
-        self._update_deck_preview()
-        # The table is a child widget with its own paint event: the window's
-        # update() does not repaint it, so without this a switch while paused
-        # leaves the old deck on the felt until the next seek (#1186).
-        canvas = getattr(self, "canvas", None)
-        if canvas is not None:
-            canvas.update()
-        self.update()
-        combo = getattr(self, "deckTypeCombo", None)
-        if combo is not None:
-            index = combo.findData(face)
-            if index >= 0 and index != combo.currentIndex():
-                combo.setCurrentIndex(index)
-
-    def _open_deck_preferences(self) -> None:
-        """Open the deck preferences dialog: face + back + reset (#1187)."""
-        dialog = DeckPickerDialog(self.conf, screen=deck_preferences.REPLAYER, parent=self)
-        dialog.applied.connect(self._apply_deck_dialog_choice)
-        dialog.reset_requested.connect(lambda: self._reset_deck_preferences(dialog))
-        dialog.exec()
-
-    def _apply_deck_dialog_choice(self, face: str, back: str) -> None:
-        """Persist a dialog choice (face + back) and rebuild the deck (#1187)."""
-        self._persist_deck_choice(face, back)
-        self._apply_deck_choice(face, back)
-
-    def _reset_deck_preferences(self, dialog: DeckPickerDialog) -> None:
-        """Clear this screen's overrides and return to the shared/current choice (#1187).
-
-        The shared node is nobody's to reset from here; only the replayer's
-        own overrides are cleared. The dialog stays open and shows the
-        re-resolved choice.
-        """
-        override = getattr(self.conf, "set_deck_override", None)
-        if callable(override):
-            try:
-                override(deck_preferences.REPLAYER, face=None, back=None)
-            except OSError as exc:
-                log.warning("Could not reset the replayer's deck setting: %s", exc)
-        choice = deck_preferences.resolve_deck_choice(self.conf, deck_preferences.REPLAYER)
-        self._apply_deck_choice(choice.face, choice.back)
-        dialog.picker.set_choice(self.deckType, self.deckBack)
-
-    def _deck_type_changed(self, deck_type: str) -> None:
-        if not deck_type or deck_type == getattr(self, "deckType", None):
-            return
-        self._persist_deck_choice(deck_type)
-        # The back is an independent aspect (#1187): the face pick never
-        # disturbs it, so it re-resolves to whatever precedence gives.
-        back = deck_preferences.resolve_deck_choice(self.conf, deck_preferences.REPLAYER).back
-        self._apply_deck_choice(deck_type, back)
-
-    def _update_deck_preview(self) -> None:
-        """Paint the selector's preview: one face and the back, never clipped (#1186).
-
-        The bounds derive from the label's own logical size, the spacing and
-        the device pixel ratio instead of hardcoded pixels: each item is
-        aspect-fitted into its slot, so a tall face fits the available height
-        rather than being cut off, and the canvas renders at the screen's
-        physical resolution.
-        """
-        if not hasattr(self, "deckPreview"):
-            return
-        label = self.deckPreview
-        dpr = label.devicePixelRatioF()
-        logical_w = max(1, label.width())
-        logical_h = max(1, label.height())
-        canvas = QPixmap(max(1, round(logical_w * dpr)), max(1, round(logical_h * dpr)))
-        canvas.setDevicePixelRatio(dpr)
-        canvas.fill(QColor(getattr(self, "_replayer_panel_color", "#242b31")))
-        painter = QPainter(canvas)
-        try:
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            margin = 2
-            gap = 4
-            content_w = max(1, logical_w - 2 * margin)
-            content_h = max(1, logical_h - 2 * margin)
-            slot_w = max(1, (content_w - gap) // 2)
-            slots = (
-                QRectF(margin, margin, slot_w, content_h),
-                QRectF(margin + slot_w + gap, margin, max(1, content_w - slot_w - gap), content_h),
-            )
-            drawn_width = Deck.aspect_fit_rect(CARD_WIDTH, CARD_HEIGHT, slots[0]).width()
-            for slot, pixmap in zip(slots, (self.deck_inst.card("s", 14, drawn_width=drawn_width), self.deck_inst.back())):
-                target = Deck.aspect_fit_rect(pixmap.width(), pixmap.height(), slot)
-                painter.drawPixmap(target.toRect(), pixmap)
-        finally:
-            painter.end()
-        label.setPixmap(canvas)
-
     def _apply_replayer_style(self) -> None:
-        try:
-            from fpdb_3_legacy.ThemeManager import ThemeManager
-
-            colors = ThemeManager().get_legacy_palette()
-        except Exception:
-            log.exception("Unable to load theme colors for replayer")
-            colors = {}
-
-        dark = self._is_dark_color(colors.get("window", "#20262b"))
-        background = colors.get("sidebar", "#20262b") if dark else colors.get("surface", "#f4f4f4")
-        panel = colors.get("sidebar_panel", "#242b31") if dark else colors.get("panel", "#ffffff")
-        panel_hover = colors.get("panel_alt", "#2f3740")
-        input_bg = colors.get("input", panel)
-        border = "#46505a" if dark else colors.get("border", "#c7cfd8")
-        text = "#eef3f7" if dark else colors.get("text", "#17202a")
-        # The theme's muted ink is not held to read on ``panel``, where the hand panel and
-        # its timeline draw it: 4.42:1 on qt_material's light themes (#1151).
-        muted = color_contrast.readable_on(colors.get("muted_text", "#9aa5ad"), (panel, background))
-        accent = colors.get("accent", "#5fa8ff")
-        accent_hover = colors.get("accent_hover", accent)
-        active_bg = colors.get("accent_soft", "#24364a")
-        disabled_bg = colors.get("surface_panel", "#22282e")
-        disabled_text = colors.get("muted_text", "#68727b")
-        slider_groove = colors.get("surface", "#11161a")
-        self._replayer_background_color = background
-        self._replayer_panel_color = panel
-        #: The ink for text painted straight onto the canvas ground. The ground
-        #: follows the theme (#1175), so the ink must too: a literal near-white
-        #: measured 1.03:1 on the light theme's surface.
+        """The window in the colors of the theme, read again for each hand."""
+        colors = get_theme_palette()
+        ground, panel = colors["window"], colors["sidebar_panel"]
+        text = color_contrast.readable_on(colors["window_text"], (ground, panel))
+        muted = color_contrast.readable_on(colors["muted_text"], (panel, ground))
+        border, accent = colors["border"], colors["accent"]
+        active = colors["selection"]
+        #: The inks and grounds the contrast test holds to (#1151, #1175).
+        self._replayer_background_color = ground
         self._replayer_text_color = text
-        #: The button inks, each chosen to read on the ground its own state paints
-        #: (#1151): the normal button on ``panel``, the active (streetActive) button
-        #: on ``accent_soft``. A bare palette role failed there -- accent_hover on
-        #: panel measured 2.21:1 on light_blue, text on accent_soft 2.08:1 on
-        #: dark_teal. Exposed so the contrast test can pin them against their grounds.
-        button_ink = color_contrast.readable_on(accent_hover, panel, min_ratio=BUTTON_INK_MIN_RATIO)
-        active_ink = color_contrast.readable_on(text, active_bg, min_ratio=BUTTON_INK_MIN_RATIO)
-        self._replayer_button_ink = button_ink
+        self._replayer_button_ink = color_contrast.readable_on(text, panel, min_ratio=BUTTON_INK_MIN_RATIO)
         self._replayer_button_ground = panel
-        self._replayer_button_active_ink = active_ink
-        self._replayer_button_active_ground = active_bg
+        self._replayer_button_active_ink = color_contrast.readable_on(text, active, min_ratio=BUTTON_INK_MIN_RATIO)
+        self._replayer_button_active_ground = active
+        primary_ink = color_contrast.readable_on(colors["highlighted_text"], accent, min_ratio=BUTTON_INK_MIN_RATIO)
+        disabled = color_contrast.readable_on(colors["muted_text"], ground, min_ratio=3)
         self.setStyleSheet(
             f"""
-            QWidget {{
-                background: {background};
-                color: {text};
-                font-size: 13px;
-            }}
+            QWidget {{ background: {ground}; color: {text}; font-size: 13px; }}
+            QLabel, QCheckBox {{ background: transparent; }}
+            QLabel#replayerTitle {{ font-size: 18px; font-weight: 700; }}
+            QLabel#replayerStep, QLabel#replayHudStatus {{ color: {muted}; }}
             QPushButton {{
-                min-height: 24px;
-                min-width: 78px;
-                border: 1px solid {accent};
-                border-radius: 4px;
-                color: {button_ink};
-                background: {panel};
-                font-weight: 700;
-                font-size: 12px;
-                padding: 4px 8px;
+                height: 20px; min-height: 20px; max-height: 20px; min-width: 0px; margin: 0;
+                border: 1px solid {border}; border-radius: 6px;
+                color: {self._replayer_button_ink}; background: {panel};
+                font-weight: 500; font-size: 13px; text-transform: none;
+                padding: 5px 10px;
             }}
-            QPushButton[transport="true"] {{
-                min-width: 48px;
-                padding: 4px 6px;
-            }}
-            QPushButton[speedPreset="true"] {{
-                min-width: 26px;
-                padding: 4px 5px;
-            }}
-            QPushButton:hover {{
-                background: {panel_hover};
-                border-color: {accent_hover};
-            }}
-            QPushButton:disabled {{
-                color: {disabled_text};
-                border-color: {border};
-                background: {disabled_bg};
-            }}
+            QPushButton::menu-indicator {{ image: none; width: 0px; }}
+            QPushButton:hover {{ border-color: {accent}; }}
+            QPushButton:disabled {{ color: {disabled}; background: transparent; }}
             QPushButton[streetActive="true"] {{
-                background: {active_bg};
-                color: {active_ink};
-                border-color: {accent_hover};
+                background: {active}; color: {self._replayer_button_active_ink}; border-color: {active};
             }}
-            QCheckBox {{
-                spacing: 8px;
-                font-weight: 600;
-                color: {text};
+            QPushButton#primaryButton {{
+                background: {accent}; color: {primary_ink}; border: 1px solid {accent}; min-width: 76px;
+                padding: 5px 12px;
             }}
             QComboBox {{
-                min-height: 30px;
-                max-width: 260px;
-                border: 1px solid {border};
-                border-radius: 5px;
-                padding: 4px 8px;
-                color: {text};
-                background: {input_bg};
-                font-weight: 600;
+                height: 20px; min-height: 20px; max-height: 20px;
+                border: 1px solid {border}; border-radius: 6px; padding: 5px 10px;
+                color: {self._replayer_button_ink}; background: {panel};
             }}
-            /* The profile selector sits in the transport row, so it stays inside
-               the height the buttons give that row instead of the taller height
-               of a form field: a taller one would shrink the table below it. */
-            QComboBox#replayHudProfile {{
-                min-height: 18px;
-                padding: 1px 6px;
-                font-size: 12px;
-            }}
-            QSlider::groove:horizontal {{
-                height: 5px;
-                background: {slider_groove};
-                border-radius: 2px;
-            }}
+            QMenu {{ background: {panel}; border: 1px solid {border}; }}
+            QMenu::item {{ background: transparent; color: {self._replayer_button_ink}; }}
+            QMenu::item:selected {{ background: {active}; color: {self._replayer_button_active_ink}; }}
+            QSlider::groove:horizontal {{ height: 4px; background: {border}; border-radius: 2px; }}
+            QSlider::add-page:horizontal {{ background: {border}; border-radius: 2px; }}
+            QSlider::sub-page:horizontal {{ background: {accent}; border-radius: 2px; }}
             QSlider::handle:horizontal {{
-                background: {accent};
-                width: 18px;
-                margin: -7px 0;
-                border-radius: 9px;
+                background: {accent}; width: 16px; margin: -6px 0; border-radius: 8px;
             }}
-            QSlider::sub-page:horizontal {{
-                background: {accent};
-                border-radius: 2px;
-            }}
+            QSplitter::handle {{ background: transparent; }}
             """,
         )
-        self.deckLabel.setStyleSheet(f"font-weight: 600; color: {muted}; margin-left: 10px;")
         inspector = getattr(self, "inspector", None)
         if inspector is not None:
             inspector.apply_theme(
                 {
                     "panel": panel,
                     "border": border,
-                    "text": text,
+                    "text": color_contrast.readable_on(text, panel),
                     "muted": muted,
-                    "accent": accent,
-                    "accent_soft": active_bg,
-                    "tile": background,
-                    "row": panel_hover if dark else background,
-                    "dark": "1" if dark else "0",
+                    "accent": color_contrast.readable_on(accent, (panel, active)),
+                    "accent_soft": active,
+                    "tile": ground,
+                    "row": ground,
+                    "dark": "1" if QColor(ground).lightness() < 128 else "0",  # noqa: PLR2004 - half of white
                 }
             )
-        self._update_deck_preview()
+        self.canvas.update()
         self.update()
-
-    @staticmethod
-    def _is_dark_color(color: str) -> bool:
-        qcolor = QColor(color)
-        return not qcolor.isValid() or qcolor.lightness() < 128
 
     def refresh_theme(self, colors=None, theme_colors=None) -> None:
         self._apply_replayer_style()
@@ -2308,57 +1938,17 @@ class GuiReplayer(QWidget):
             return f"Place {state.round_index + 1}"
         return "Result"
 
-    def _draw_ofc_header(self, painter: QPainter) -> None:
-        painter.setPen(QColor(getattr(self, "_replayer_text_color", "#eef3f7")))
-        painter.setFont(QFont("Helvetica", 14, QFont.Weight.Bold))
-        painter.drawText(QRectF(28, 18, self._canvas_width() - 56, 28), Qt.AlignmentFlag.AlignLeft, self.info)
-        state = self.states[self.stateSlider.value()] if self.states else None
-        label = self._ofc_state_label(state) if state else "Result"
-        actor = f"  ·  {state.actor}" if state and state.actor else ""
-        painter.setFont(QFont("Helvetica", 10, QFont.Weight.DemiBold))
-        painter.setPen(QColor("#9aa5ad"))
-        painter.drawText(
-            QRectF(28, 48, self._canvas_width() - 56, 24),
-            Qt.AlignmentFlag.AlignLeft,
-            f"{label}{actor}  ·  step {self.stateSlider.value() + 1}/{max(1, len(self.states))}",
-        )
-
     def _ofc_table_rect(self) -> QRectF:
-        right_margin = TIMELINE_WIDTH + 68 if self._canvas_width() >= TIMELINE_MIN_WINDOW_WIDTH else 28
-        return QRectF(
-            28,
-            HEADER_HEIGHT,
-            max(620, self._canvas_width() - right_margin - 28),
-            max(360, self._canvas_height() - HEADER_HEIGHT - self._reserved_bottom() - 18),
-        )
+        right_margin = TIMELINE_WIDTH + 24 if self._canvas_width() >= OFC_TIMELINE_MIN_WIDTH else 0
+        return QRectF(0, 0, self._canvas_width() - right_margin, self._canvas_height())
 
     def _draw_ofc_table(self, painter: QPainter, table_rect: QRectF) -> None:
-        painter.fillRect(self._canvas_rect(), QColor(getattr(self, "_replayer_background_color", "#20262b")))
-        rail = QLinearGradient(table_rect.topLeft(), table_rect.bottomRight())
-        rail.setColorAt(0, QColor("#57636c"))
-        rail.setColorAt(0.45, QColor("#11161a"))
-        rail.setColorAt(1, QColor("#7c8790"))
-        painter.setPen(QPen(QColor("#0c1013"), 5))
-        painter.setBrush(rail)
-        painter.drawEllipse(table_rect)
-
-        felt_rect = table_rect.adjusted(30, 26, -30, -26)
-        felt = QLinearGradient(felt_rect.topLeft(), felt_rect.bottomRight())
-        felt.setColorAt(0, QColor("#263338"))
-        felt.setColorAt(0.55, QColor("#11191d"))
-        felt.setColorAt(1, QColor("#324047"))
-        painter.setPen(QPen(QColor("#72808a"), 1))
-        painter.setBrush(felt)
-        painter.drawEllipse(felt_rect)
-
-        painter.save()
-        painter.setOpacity(0.18)
-        painter.setPen(QColor("#dce7ee"))
-        logo_font = QFont("Helvetica", max(22, int(felt_rect.width() * 0.055)), QFont.Weight.Black)
-        logo_font.setItalic(True)
-        painter.setFont(logo_font)
-        painter.drawText(felt_rect, Qt.AlignmentFlag.AlignCenter, "OFC")
-        painter.restore()
+        colors = get_theme_palette()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(colors["felt_rim"]))
+        painter.drawEllipse(table_rect.adjusted(30, 20, -30, -20))
+        painter.setBrush(QColor(colors["felt"]))
+        painter.drawEllipse(table_rect.adjusted(46, 36, -46, -36))
 
     def _ofc_board_center(self, table_rect: QRectF, index: int, player_count: int) -> QPointF:
         if player_count == 1:
@@ -2412,9 +2002,6 @@ class GuiReplayer(QWidget):
         painter.setBrush(QColor(24, 32, 37, 190))
         painter.drawRoundedRect(board, 10, 10)
 
-        self.render_card_width = card_w
-        self.render_card_height = card_h
-        self.render_card_spacing: float = float(card_w + gap)
         for row_index, (row_key, label, limit) in enumerate(row_defs):
             y = board.y() + 10 + row_index * (card_h + 4)
             painter.setFont(QFont("Helvetica", 8, QFont.Weight.Bold))
@@ -2434,14 +2021,7 @@ class GuiReplayer(QWidget):
                 if not card or card == "--":
                     continue
                 slot_rect = QRectF(x + slot * (card_w + gap), y, card_w, card_h)
-                self._draw_cards(
-                    painter,
-                    [card],
-                    slot_rect,
-                    overlap=False,
-                    highlight=highlight,
-                    lift_highlight=False,
-                )
+                self._draw_cards(painter, [card], slot_rect, highlight)
 
     def _draw_ofc_pending_cards(self, painter: QPainter, table_rect: QRectF, state: OFCReplayState) -> None:
         if state.phase != "deal" or not state.pending_cards:
@@ -2467,9 +2047,6 @@ class GuiReplayer(QWidget):
             tray.adjusted(14, 8, -14, -tray.height() + 32), Qt.AlignmentFlag.AlignLeft, f"{state.actor} receives"
         )
 
-        self.render_card_width = card_w
-        self.render_card_height = card_h
-        self.render_card_spacing = card_w + gap
         for row_index, cards in enumerate(rows):
             row_w = len(cards) * card_w + max(0, len(cards) - 1) * gap
             x = tray.center().x() - row_w / 2
@@ -2478,9 +2055,7 @@ class GuiReplayer(QWidget):
                 painter,
                 ["0"] * len(cards) if state.private_pending else cards,
                 QRectF(x, y, row_w, card_h),
-                overlap=False,
-                highlight=set() if state.private_pending else set(cards),
-                lift_highlight=False,
+                set() if state.private_pending else set(cards),
             )
 
     def _draw_ofc_result_summary(
@@ -2535,15 +2110,9 @@ class GuiReplayer(QWidget):
         self._draw_ofc_result_summary(painter, table_rect, ofc_hand, state)
 
     def _draw_ofc_timeline(self, painter: QPainter, state: OFCReplayState) -> None:
-        width = 280
-        rect = QRectF(
-            self._canvas_width() - width - 28,
-            HEADER_HEIGHT,
-            width,
-            self._canvas_height() - HEADER_HEIGHT - self._reserved_bottom() - 18,
-        )
-        if rect.x() < 680:
+        if self._canvas_width() < OFC_TIMELINE_MIN_WIDTH:
             return
+        rect = QRectF(self._canvas_width() - TIMELINE_WIDTH, 0, TIMELINE_WIDTH, self._canvas_height())
         painter.setPen(QPen(QColor("#46505a"), 1))
         painter.setBrush(QColor("#171d22"))
         painter.drawRoundedRect(rect, 7, 7)
@@ -2568,12 +2137,16 @@ class GuiReplayer(QWidget):
             )
             y += row_h
 
-    def _paint_ofc_replay(self, painter: QPainter) -> None:
-        ofc_hand = self.replay_model.hand
+    def paint_ofc(self, widget: QPaintDevice) -> None:
+        """Paint the boards of an Open Face Chinese hand on the table's canvas."""
+        if not self.states:
+            return
+        painter = QPainter(widget)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         state = self.states[self.stateSlider.value()]
-        self._draw_ofc_scene(painter, ofc_hand, state)
-        self._draw_ofc_header(painter)
+        self._draw_ofc_scene(painter, self.replay_model.hand, state)
         self._draw_ofc_timeline(painter, state)
+        painter.end()
 
     def _build_replay_model(self, hand) -> ReplayModel:
         from fpdb_3_legacy.replay_render import build_replay_model
@@ -2609,6 +2182,7 @@ class GuiReplayer(QWidget):
         return street or ""
 
     def _sync_replayer_controls(self) -> None:
+        self._sync_header()
         if getattr(self, "replay_mode", "hand") == "ofc":
             current_round = f"ROUND{self.stateSlider.value() + 1}"
             for round_name, button in getattr(self, "streetButtons", {}).items():
@@ -2631,67 +2205,28 @@ class GuiReplayer(QWidget):
         self.nextButton.setEnabled(index < self.stateSlider.maximum())
         self._refresh_inspector()
 
-    def _setup_compact_options(self) -> None:
-        """Keep the half-screen rows to transport, deck choice and one overflow button."""
-        self.moreOptionsButton = QToolButton(self)
-        self.moreOptionsButton.setObjectName("replayerMoreOptions")
-        self.moreOptionsButton.setText(_("More options…"))
-        self.moreOptionsButton.setToolTip(_("Secondary replay controls and table options"))
-        self.moreOptionsButton.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.moreOptionsMenu = QMenu(self.moreOptionsButton)
-        self.moreOptionsButton.setMenu(self.moreOptionsMenu)
+    def _sync_header(self) -> None:
+        """The hand's name and the step on screen, over the table."""
+        self.title_label.setText(self.info)
+        if not self.states:
+            self.step_label.setText("")
+            return
+        index = self._frame_on_screen()
+        state = self.states[index]
+        if getattr(self, "replay_mode", "hand") == "ofc":
+            actor = f"  ·  {state.actor}" if state.actor else ""
+            self.step_label.setText(f"{self._ofc_state_label(state)}{actor}  ·  {index + 1}/{len(self.states)}")
+            return
+        step = step_heading(self._button_street_name(getattr(state, "street", None)), index, len(self.states))
+        header = getattr(self, "tourney_header", None)
+        figures = f"  ·  {header.figures}" if header is not None and header.figures else ""
+        self.step_label.setText(f"{self._header_prefix()}{step}{figures}")
 
-        self._compact_option_widgets = [
-            self.autoPlayBox,
-            self.showCards,
-            self.bb_amounts_box,
-            self.all_decisions,
-            self.detailed_analysis,
-            self.deckShareAll,
-            self.deckPreview,
-            self.deckPrefsButton,
-            self.skinButton,
-            self.history_button,
-            self.shareButton,
-            self.reviewButton,
-            self.payoutsButton,
-            self.dynamic_hud_box,
-            *self.speedButtons.values(),
-        ]
-        self._compact_speed_actions = {}
-        speeds_by_button = {button: speed for speed, button in self.speedButtons.items()}
-        for widget in self._compact_option_widgets:
-            if isinstance(widget, QLabel):
-                continue
-            label = widget.text() if hasattr(widget, "text") else widget.toolTip()
-            action = self.moreOptionsMenu.addAction(label)
-            if isinstance(widget, QCheckBox):
-                action.setCheckable(True)
-                action.setChecked(widget.isChecked())
-                widget.toggled.connect(action.setChecked)
-                action.toggled.connect(widget.setChecked)
-            elif widget in speeds_by_button:
-                speed = speeds_by_button[widget]
-                action.setCheckable(True)
-                action.setChecked(speed == self.speed_multiplier)
-                self._compact_speed_actions[speed] = action
-                action.triggered.connect(widget.click)
-                widget.clicked.connect(
-                    lambda _checked=False, item=widget, menu_action=action: menu_action.setChecked(
-                        item is self.speedButtons[self.speed_multiplier]
-                    )
-                )
-            else:
-                action.triggered.connect(widget.click)
-        # Built each time it opens: loading a hand changes the selector with its
-        # signals blocked, and the list itself is repopulated, so a menu filled
-        # once would name a profile the HUD no longer uses.
-        self._hud_profile_menu = self.moreOptionsMenu.addMenu(_("HUD profile"))
-        self._hud_profile_menu.aboutToShow.connect(self._fill_hud_profile_menu)
-        self._compact_option_widgets.append(self.hud_profile_combo)
-        self.buttonBox2.addWidget(self.moreOptionsButton)
-        self._compact_layout = None
-        self._sync_compact_layout()
+    def _show_frame(self) -> None:
+        """Put the selected step on the table."""
+        if getattr(self, "replay_mode", "hand") == "hand" and self.canvas.steps is not None:
+            self.canvas.go_to(self._frame_on_screen())
+        self.canvas.update()
 
     def _fill_hud_profile_menu(self) -> None:
         """List the selector's profiles in the overflow menu and check the one it shows."""
@@ -2707,150 +2242,33 @@ class GuiReplayer(QWidget):
             action.triggered.connect(lambda _checked=False, name=profile: combo.setCurrentText(name))
 
     def _sync_compact_layout(self) -> None:
-        """Move secondary controls behind the overflow button when the replay is narrow."""
-        if not hasattr(self, "moreOptionsButton"):
+        """Move secondary controls behind the More button when the replay is narrow."""
+        if not hasattr(self, "_compact_layout"):
             return
         compact = self.width() < REPLAYER_COMPACT_WIDTH
         if compact == self._compact_layout:
             return
         self._compact_layout = compact
-        for widget in self._compact_option_widgets:
+        for widget in (self.shareButton, self.reviewButton, self.speedButton):
             widget.setVisible(not compact)
-        self.moreOptionsButton.setVisible(compact)
+        self._speed_menu_action.setVisible(compact)
+        self.dynamic_hud_box.setText(_("HUD") if compact else _("Show Dynamic HUD"))
+        for action in self._compact_actions:
+            action.setVisible(compact)
+        self._hud_profile_menu.menuAction().setVisible(compact)
+        self.hud_profile_combo.setVisible(not compact and self.dynamic_hud_box.isChecked())
 
     def _draw_cards(
-        self,
-        painter: QPainter,
-        cards: list[str],
-        rect: QRectF,
-        overlap: bool = True,
-        highlight: frozenset | set | None = None,
-        dim_others: bool = False,
-        lift_up: bool = True,
-        highlight_color: str = "#ffd34d",
-        lift_highlight: bool = True,
-        down_indices: frozenset[int] = frozenset(),
+        self, painter: QPainter, cards: list[str], rect: QRectF, highlight: frozenset | set | None = None
     ) -> None:
-        if not cards:
-            return
-        card_width = getattr(self, "render_card_width", self.cardwidth)
-        card_height = getattr(self, "render_card_height", self.cardheight)
-        spacing = getattr(self, "render_card_spacing", card_width * CARD_SPACING_RATIO) if overlap else card_width + 4
-        total_width = card_width + spacing * (len(cards) - 1)
-        x = rect.center().x() - total_width / 2
-        y = rect.y()
-        highlight = highlight or frozenset()
-        # Offset winning cards away from the player's panel so they never slide
-        # behind it (panel is above the cards for top seats, below for bottom).
-        lift = int(card_height * 0.18) * (-1 if lift_up else 1) if lift_highlight else 0
-        down_drop = int(card_height * DOWN_CARD_DROP)
+        """A row of Open Face Chinese cards, as wide as ``rect`` is high."""
+        height = rect.height()
+        width = height * CARD_WIDTH / CARD_HEIGHT
+        gap = (rect.width() - width * len(cards)) / max(1, len(cards) - 1)
+        outline = QColor(get_theme_palette()["accent"])
         for index, card in enumerate(cards):
-            is_win = card in highlight and card not in {"0", "0x", None}
-            is_down = index in down_indices
-            card_token = f"T{card[-1]}" if isinstance(card, str) and len(card) == 3 and card.startswith("10") else card
-            card_index = Card.encodeCard(card_token)
-            assert self.cardImages is not None
-            pixmap = card_pixmap(self, card_index, card_width)
-            card_y = y + lift if is_win else (y + down_drop if is_down else y)
-            card_rect = QRectF(x, card_y, card_width, card_height)
-            if highlight and not is_win and dim_others:
-                # Fade the cards that are not part of the winning combination.
-                painter.save()
-                painter.setOpacity(0.45)
-                painter.drawPixmap(Deck.aspect_fit_rect(pixmap.width(), pixmap.height(), card_rect).toRect(), pixmap)
-                painter.restore()
-            else:
-                painter.drawPixmap(Deck.aspect_fit_rect(pixmap.width(), pixmap.height(), card_rect).toRect(), pixmap)
-            if is_down and card not in {"0", "0x", None}:
-                # A face-down card the viewer can see: tint it so it reads as one.
-                painter.save()
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(*DOWN_CARD_TINT))
-                painter.drawRoundedRect(card_rect.adjusted(1, 1, -1, -1), 4, 4)
-                painter.restore()
-            if is_win:
-                pen = QPen(QColor(highlight_color), max(2, int(card_width * 0.06)))
-                painter.setPen(pen)
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawRoundedRect(card_rect.adjusted(1, 1, -1, -1), 4, 4)
-            x += spacing
-
-    def _replay_skin(self) -> ReplaySkinRenderer | None:
-        """The SVG skin of the replayer, or None for the built-in painting (#1013).
-
-        The folder is the one of ``FPDB_REPLAY_SKIN`` when it is set, else the saved choice (#1114). It is read
-        once, and again when the choice changes: a seek must not go to the disk.
-        """
-        if not getattr(self, "_replay_skin_loaded", False):
-            self._replay_skin_loaded = True
-            self._replay_skin_renderer = load_skin_renderer(
-                replay_skin_preferences.resolve_skin(getattr(self, "conf", None)).folder
-            )
-        return getattr(self, "_replay_skin_renderer", None)
-
-    def _open_skin_preferences(self) -> None:
-        """Choose the table skin, previewed on the frame on screen (#1114)."""
-        dialog = ReplaySkinDialog(
-            getattr(self.conf, "graphics_path", None),
-            replay_skin_preferences.saved_skin(self.conf),
-            self._skin_preview,
-            overridden=replay_skin_preferences.resolve_skin(self.conf).source
-            == replay_skin_preferences.FROM_ENVIRONMENT,
-            parent=self,
-        )
-        dialog.applied.connect(self._apply_skin_choice)
-        dialog.exec()
-
-    def _apply_skin_choice(self, value: str | None) -> None:
-        """Save the chosen skin and repaint; the hand, the frame and the deck stay as they are."""
-        try:
-            self.conf.set_replayer_skin(value)
-        except OSError as exc:
-            # Only the preference could not be written: the choice still holds in this window.
-            log.warning("Could not save the replayer's skin: %s", exc)
-        self._replay_skin_loaded = False
-        self.canvas.update()
-        # A skin's felt has seats of its own: the HUD's windows follow them, as when the canvas is resized.
-        self.canvas_resized()
-
-    def _skin_preview(self, skin: ReplaySkinRenderer | None) -> QImage | None:
-        """The frame on screen drawn with another skin, or None when no hand is open.
-
-        It is the canvas's own painting, with the skin swapped for the time of one
-        image: a preview drawn any other way could differ from what OK gives.
-        """
-        if not getattr(self, "states", None) or getattr(self, "replay_mode", "hand") != "hand":
-            return None
-        ratio = self.canvas.devicePixelRatioF()
-        image = QImage(
-            round(self._canvas_width() * ratio),
-            round(self._canvas_height() * ratio),
-            QImage.Format.Format_ARGB32_Premultiplied,
-        )
-        if image.isNull():
-            return None
-        image.setDevicePixelRatio(ratio)
-        image.fill(QColor(getattr(self, "_replayer_background_color", "#20262b")))
-        current, chips = self._replay_skin(), getattr(self, "chips", None)
-        self._replay_skin_renderer = skin
-        try:
-            self.paint_canvas(image)
-        finally:
-            self._replay_skin_renderer = current
-            self.chips = chips  # the hit areas of the table on screen, not of the preview
-        return image
-
-    def _felt_game_label(self) -> str:
-        """The game of the hand on screen, or "" when there is none to name (OFC)."""
-        hand = getattr(getattr(self, "replay_model", None), "hand", None)
-        gametype = getattr(hand, "gametype", None)
-        if not isinstance(gametype, dict) or not gametype.get("category"):
-            return ""
-        name = game_name(gametype["category"])
-        # In HORSE and 8-Game, limit hold'em and no limit hold'em are different games.
-        if gametype["category"] == "holdem" and gametype.get("limitType") == "fl":
-            return _("Limit %(game)s") % {"game": name}
-        return name
+            place = QRectF(rect.x() + index * (width + gap), rect.y(), width, height)
+            draw_card(painter, card, place, outline=outline if card in (highlight or ()) else None)
 
     def _tourney_header(self, tourney_id: int | None) -> TourneyHeader | None:
         """The mix, the figures and the span of a tournament, read once per tournament (#1013)."""
@@ -3243,7 +2661,9 @@ class GuiReplayer(QWidget):
         self.update()
 
     def _hidden_cards_changed(self, _checked: bool = False) -> None:
-        """The history hides or shows the villains' cards with the table."""
+        """The table and the history hide or show the villains' cards."""
+        self.canvas.hide_others = self.showCards.isChecked()
+        self.canvas.refresh()
         self._refresh_inspector()
         self._refresh_history(rebuild=True)
         self.update()
@@ -3402,14 +2822,6 @@ class GuiReplayer(QWidget):
         canvas = getattr(self, "canvas", None)
         return canvas.height() if canvas is not None else self.height()
 
-    def _canvas_rect(self):
-        canvas = getattr(self, "canvas", None)
-        return canvas.rect() if canvas is not None else self.rect()
-
-    def _reserved_bottom(self) -> int:
-        """The room the controls take under the table: none once the table has a canvas of its own."""
-        return CANVAS_BOTTOM_MARGIN if getattr(self, "canvas", None) is not None else CONTROL_RESERVED_HEIGHT
-
     # ------------------------------------------------------------------ #
     # Chip stacks beside the bets and the pot (#948)                     #
     # ------------------------------------------------------------------ #
@@ -3417,14 +2829,6 @@ class GuiReplayer(QWidget):
     # ------------------------------------------------------------------ #
     # Bets in front of their owner, pots in the middle (#949)            #
     # ------------------------------------------------------------------ #
-
-    def chip_tooltip_at(self, position) -> str:
-        """The composition of the chip stack under ``position`` in the canvas, or ``""``."""
-        if self.chips is not None:
-            for rect, text in self.chips.hits:
-                if rect.contains(QPointF(position)):
-                    return text
-        return ""
 
     def _frame_count(self) -> int:
         """How many replay frames the hand on screen has."""
@@ -3473,163 +2877,18 @@ class GuiReplayer(QWidget):
             raise IndexError(f"replay frame {index} is out of range for a hand of {count} frame(s)")
         if getattr(self, "replay_mode", "hand") != "hand":
             return
-        self._clear_replay_animations(index)
         self.frame_index = index
         # The inspector and the HUD's panels explain the frame on screen, not the
         # one the slider still holds.
         self._sync_replayer_controls()
         self._refresh_history()
         self._hud_step()
-        self.canvas.update()
-        self.update()
+        self._show_frame()
 
-    def paint_canvas(self, widget: QPaintDevice) -> None:
-        """Paint the table in the canvas: header, felt, board, seats (#872: no overlay over them)."""
-        if not getattr(self, "states", None):
-            return
-        if not getattr(self, "replay_model", None):
-            return
-        self._ensure_replayer_assets()
-
-        painter = QPainter(widget)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        if getattr(self, "replay_mode", "hand") == "ofc":
-            self._paint_ofc_replay(painter)
-            return
-        index = self._frame_on_screen()
-        state = self.states[index]
-        frame = self._frame_from_state(state)
-        frame.players = order_players_clockwise(frame.players, self.Heroes)
-        layout = self._canvas_layout(frame)
-        is_final_frame = self._is_final_frame(index)
-        money = table_money(state)
-
-        # The whole hand scene is drawn by the shared scene painter (#1112); it reads
-        # only the prepared options, never the slider, geometry, db, equity or a timer.
-        from fpdb_3_legacy.replay_scene import ReplayScenePainter
-
-        scene = ReplayScenePainter(self._scene_options(layout, index, frame, is_final_frame))
-        scene.paint(painter, layout, frame, money)
-        self.chips = scene.chips  # keep the widget's public chip state for tooltips and tests
-
-    def _scene_options(self, layout: ReplayLayout, index: int, frame: ReplayFrame, is_final_frame: bool):
-        """Prepare everything the scene painter draws, read here -- outside the painter (#1112).
-
-        The window geometry, skin, colours, card and dealer images, the hand's game
-        type, the big-blind toggle, the fold/discard animation clocks, the HUD's
-        occupied rectangles and the header text are all gathered from the widget's own
-        state (including the database-backed tournament header) and handed to the
-        painter as plain values, so the painter never queries any of them.
-        """
-        from fpdb_3_legacy.replay_scene import SceneOptions
-
-        hand = getattr(self.replay_model, "hand", None)
-        gametype = getattr(hand, "gametype", None) or {}
-        inner = layout.table_rect.adjusted(FELT_INSET_X, FELT_INSET_Y, -FELT_INSET_X, -FELT_INSET_Y)
-        hud_layer = getattr(self, "hud_layer", None)
-        return SceneOptions(
-            card_images=getattr(self, "cardImages", None),
-            card_width=getattr(self, "cardwidth", CARD_WIDTH),
-            card_height=getattr(self, "cardheight", CARD_HEIGHT),
-            render_card_width=layout.card_width,
-            render_card_height=layout.card_height,
-            render_card_spacing=layout.card_spacing,
-            dealer_image=getattr(self, "dealer", None),
-            skin=self._replay_skin(),
-            background_color=getattr(self, "_replayer_background_color", "#20262b"),
-            text_color=getattr(self, "_replayer_text_color", "#eef3f7"),
-            canvas_width=self._canvas_width(),
-            canvas_height=self._canvas_height(),
-            canvas_rect=self._canvas_rect(),
-            reserved_bottom=self._reserved_bottom(),
-            felt_rect=inner,
-            frame_index=index,
-            frame_count=len(self.states or ()),
-            is_final_frame=is_final_frame,
-            header_lines=self._header_lines(index),
-            gametype=gametype,
-            button_seat=getattr(hand, "buttonpos", 0),
-            felt_game_label=self._felt_game_label(),
-            heroes=self.Heroes,
-            show_cards_checked=bool(getattr(self, "showCards", None) and self.showCards.isChecked()),
-            currency_code=getattr(self, "currency_code", ""),
-            big_blind=self._active_big_blind(),
-            fold_progress={p.name: self._fold_progress(p.name) for p in frame.players},
-            discard_progress={p.name: self._discard_progress(p.name) for p in frame.players},
-            hud_obstacles=list(hud_layer.occupied()) if hud_layer is not None else [],
-            is_tournament=self._is_tournament(),
-        )
-
-    def _header_lines(self, index: int) -> list:
-        """The header's draw commands, prepared outside the painter (#1112).
-
-        The text needs the slider position, the hand list and the database-backed
-        tournament header, so it is computed here and handed over as plain draw
-        commands rather than read by the painter.
-        """
-        width = self._canvas_width() - 56
-        text_color = getattr(self, "_replayer_text_color", "#eef3f7")
-        title_font = QFont("Helvetica", 14, QFont.Weight.Bold)
-        while title_font.pointSize() > 9 and QFontMetrics(title_font).horizontalAdvance(self.info) > width:
-            title_font.setPointSize(title_font.pointSize() - 1)
-        title = QFontMetrics(title_font).elidedText(self.info, Qt.TextElideMode.ElideRight, width)
-        lines = [(title, QRectF(28, 18, width, 28), title_font, text_color)]
-        state = self.states[index] if self.states else None
-        details = [self.info]
-        if state is not None:
-            details.extend(f"{player.name}: {self._amount(player.stack)}" for player in state.players.values())
-        full_details = "\n".join(details)
-        self.canvas.setToolTip(full_details)
-        self.canvas.setAccessibleDescription(full_details)
-        step = step_heading(self._button_street_name(getattr(state, "street", None)), index, len(self.states))
-        sub_font = QFont("Helvetica", 10, QFont.Weight.DemiBold)
-        lines.append(
-            (
-                f"{self._header_prefix()}{step}",
-                QRectF(28, 48, width, 24),
-                sub_font,
-                "#9aa5ad",
-            )
-        )
-        header = getattr(self, "tourney_header", None)
-        if header is not None and header.figures:
-            # Drawn with the previous line's font and pen, as the original painter did.
-            lines.append((header.figures, QRectF(28, 70, width, 20), sub_font, "#9aa5ad"))
-        return lines
-
-    def _canvas_layout(self, frame: ReplayFrame) -> ReplayLayout:
-        """Where the table and the seats of a frame go on the canvas, its players in drawing order.
-
-        When a skin supplies the felt, its declared contour shape is passed through so
-        the seat ring follows the artwork that is actually visible (#1110); without one
-        the built-in geometry is retained.
-        """
-        skin = self._replay_skin()
-        width = self._canvas_width()
-        height = self._canvas_height()
-        player_names = tuple(player.name for player in frame.players)
-        category = self.replay_model.hand.gametype.get("category", "")
-        reserved_bottom = self._reserved_bottom()
-        felt_shape = skin.felt_shape if skin is not None else "ellipse"
-        skin_felt = bool(skin is not None and skin.draws_table_felt)
-        cache_key = (width, height, player_names, self.Heroes, category, reserved_bottom, felt_shape, skin_felt)
-        if getattr(self, "_canvas_layout_cache_key", None) == cache_key:
-            return self._canvas_layout_cache
-
-        layout = build_replay_layout(
-            width,
-            height,
-            list(player_names),
-            self.Heroes,
-            category,
-            timeline=False,
-            reserved_bottom=reserved_bottom,
-            felt_shape=felt_shape,
-            skin_felt=skin_felt,
-        )
-        self._canvas_layout_cache_key = cache_key
-        self._canvas_layout_cache: ReplayLayout = layout
-        return layout
+    def hud_rects(self) -> list[QRectF]:
+        """The room the HUD's windows take on the table: the bets are drawn clear of it."""
+        layer = getattr(self, "hud_layer", None)
+        return layer.occupied() if layer is not None else []
 
     def play_hand(self, handidx) -> None:  # noqa: F811
         if handidx < 0 or handidx >= len(self.handlist):
@@ -3666,12 +2925,12 @@ class GuiReplayer(QWidget):
         self.cash_allin = None
         self.cash_allin_reason = ""
         self.shared_tourney_id = None
+        self.payouts_action.setEnabled(False)
         self.tourney_header = None
         self.replay_blind = None
         self._sync_bb_amounts_toggle()
         self.shareButton.setEnabled(False)
         self.reviewButton.setEnabled(False)
-        self.payoutsButton.setEnabled(False)
         is_ofc = self._is_ofc_replay_entry(entry)
         self.replay_mode = "ofc" if is_ofc else "hand"
         if is_ofc:
@@ -3704,6 +2963,7 @@ class GuiReplayer(QWidget):
             self.hand_bounty = self._price_hand_bounty(hand)
             self.cash_allin, self.cash_allin_reason = self._price_cash_allin(hand)
             self.shared_tourney_id = self._hand_tourney_id(hand)
+            self.payouts_action.setEnabled(self.shared_tourney_id is not None)
             self.tourney_header = self._tourney_header(self.shared_tourney_id)
             # Legacy hands without a hero seat: share them from the same point
             # of view the replayer shows, without writing it into the hand.
@@ -3711,22 +2971,15 @@ class GuiReplayer(QWidget):
                 self.shared_hero = self.Heroes
         self.info = self.replay_model.info
         self.states = self.replay_model.states
-        self._clear_replay_animations(0)
         self.shareButton.setEnabled(self.shared_hand is not None)
         self.reviewButton.setEnabled(self.shared_hand is not None)
-        self.payoutsButton.setEnabled(self.shared_tourney_id is not None)
         self._sync_bb_amounts_toggle()
 
-        for idx in reversed(list(range(self.buttonBox.count()))):
-            item = self.buttonBox.takeAt(idx)
-            widget = item.widget()
-            if widget is not None and widget is not self.review_pane:
+        while self.buttonBox.count():
+            widget = self.buttonBox.takeAt(0).widget()
+            if widget is not None:
                 widget.setParent(None)
-
         self.streetButtons = {}
-        self._street_balance = QSpacerItem(0, 0)
-        self.buttonBox.addItem(self._street_balance)
-        self.buttonBox.addStretch()
         if is_ofc:
             button_names = [f"ROUND{index + 1}" for index in range(len(self.states))]
         else:
@@ -3746,14 +2999,22 @@ class GuiReplayer(QWidget):
             btn.setProperty("streetActive", False)
             self.streetButtons[street] = btn
             self.buttonBox.addWidget(btn)
-        self.buttonBox.addStretch()
-        self.buttonBox.addWidget(self.review_pane)
+        # As wide as its streets, which are not laid out yet: the slider takes the rest.
+        gaps = self.buttonBox.spacing() * max(0, len(self.streetButtons) - 1)
+        for btn in self.streetButtons.values():
+            btn.ensurePolished()
+        self._street_row.setMaximumWidth(gaps + sum(b.sizeHint().width() for b in self.streetButtons.values()))
 
+        self.canvas.amount_text = self._amount if self.replay_blind is not None else None
+        self.canvas.set_steps(
+            None if is_ofc else HandSteps.of_model(self.replay_model, self.Heroes), position_label
+        )
         self.stateSlider.setMaximum(max(0, len(self.states) - 1))
         self.stateSlider.setValue(0)
         # The selection follows the hand, not the value the slider happened to
         # hold: setValue(0) emits nothing when it is already 0, as on a reload (#1109).
         self.frame_index = 0
+        self._show_frame()
         self._sync_replayer_controls()
         self.history_button.setEnabled(not is_ofc)
         if is_ofc:
@@ -3771,21 +3032,10 @@ class GuiReplayer(QWidget):
             if self.shared_hand_id is not None
             else _("This replay is not a stored hand, so it cannot be annotated."),
         )
-        self._balance_street_row()
         if not is_ofc:
             self._hud_load()
         if self.shared_hand_id is not None:
             self.hand_changed.emit(self.shared_hand_id)
-
-    def _balance_street_row(self, *_args: object) -> None:
-        """Keep the streets centred: as much room before them as the review icons take after.
-
-        The room is given up first when the window is too narrow for both.
-        """
-        # A layout puts its spacing beside a widget and none beside a spacer.
-        width = self.review_pane.sizeHint().width() + self.buttonBox.spacing()
-        self._street_balance.changeSize(width, 0, QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Minimum)
-        self.buttonBox.invalidate()
 
     def _drop_unloadable_hand(self, handidx: int, previous: int) -> None:
         """Pause on the hand still shown, and take the one that cannot be loaded out of the list."""
@@ -3893,11 +3143,8 @@ class GuiReplayer(QWidget):
 
     def set_speed(self, multiplier: float) -> None:
         self.speed_multiplier = multiplier
-        for speed, button in self.speedButtons.items():
-            button.setProperty("streetActive", speed == multiplier)
-            button.style().unpolish(button)
-            button.style().polish(button)
-        for speed, action in getattr(self, "_compact_speed_actions", {}).items():
+        self.speedButton.setText("{} {:g}x".format(_("Speed"), multiplier))
+        for speed, action in self.speed_actions.items():
             action.setChecked(speed == multiplier)
         self._restart_play_timer()
 
@@ -3912,7 +3159,7 @@ class GuiReplayer(QWidget):
         several = len(self.handlist) > 1
         for widget in (self.prevHandButton, self.nextHandButton):
             widget.setVisible(several)
-        self.autoPlayBox.setVisible(several and not self._compact_layout)
+        self.autoPlayBox.setVisible(several)
         self.prevHandButton.setEnabled(self.handidx > 0)
         self.nextHandButton.setEnabled(self.handidx < len(self.handlist) - 1)
 
@@ -3926,8 +3173,6 @@ class GuiReplayer(QWidget):
             return
         self._hud_release()
         super().closeEvent(event)
-
-    _FOLD_DURATION = 0.45  # seconds
 
     def _stored_table_size(self, entry) -> int | None:
         """The table size stored for the hand, which ``Hand.select`` does not restore (#984)."""
@@ -4039,6 +3284,10 @@ class GuiReplayer(QWidget):
     def dynamic_hud_toggled(self, checked: bool) -> None:
         """Switching the HUD on reads this hand; switching it off releases everything it held."""
         self.hud_profile_combo.setEnabled(checked and self.hud_profile_combo.count() > 0)
+        self.hud_profile_combo.setVisible(checked and not self._compact_layout)
+        # The seats move in, to leave the HUD's windows a place beside them.
+        self.canvas.room = QPointF(*HUD_ROOM) if checked else QPointF(0, 0)
+        self.canvas.update()
         if checked:
             self._hud_load()
         else:
@@ -4171,26 +3420,12 @@ class GuiReplayer(QWidget):
             hud_params=question.hud_params,
             context=self.replay_context(),
             table_layout=layout,
-            scale=layout.card_width / CARD_WIDTH,
-            reserved_top=HEADER_HEIGHT,
+            scale=layout.card_width / HUD_CARD_WIDTH,
         )
 
     def _hud_table_layout(self) -> ReplayLayout:
-        """The table as the canvas draws it now, with the cards as wide as they are dealt.
-
-        The layout keeps room for the usual number of cards; a five or six card
-        hand is drawn wider than that, over what would be put beside it.
-        """
-        frame = self._frame_from_state(self.states[self._frame_on_screen()])
-        frame.players = order_players_clockwise(frame.players, self.Heroes)
-        layout = self._canvas_layout(frame)
-        dealt = max((len(player.holecards) for player in frame.players), default=0)
-        width = layout.card_width + layout.card_spacing * max(0, dealt - 1)
-        seats = {}
-        for name, seat in layout.seats.items():
-            extra = max(0.0, width - seat.cards_rect.width()) / 2
-            seats[name] = replace(seat, cards_rect=seat.cards_rect.adjusted(-extra, 0, extra, 0))
-        return replace(layout, seats=seats)
+        """The table as it is drawn now, where the HUD finds the seats."""
+        return self.canvas.replay_layout()
 
     def _hud_step(self) -> None:
         """Another frame of the same hand: the profile's dynamic panels follow it."""
@@ -4199,9 +3434,10 @@ class GuiReplayer(QWidget):
 
     def canvas_resized(self) -> None:
         """The seats moved with the canvas: the HUD's windows go with them."""
-        if self.hud_layer is not None and self.hud_layer.hud is not None:
+        layer = getattr(self, "hud_layer", None)
+        if layer is not None and layer.hud is not None and self.canvas.steps is not None:
             layout = self._hud_table_layout()
-            self.hud_layer.arrange(layout, layout.card_width / CARD_WIDTH)
+            layer.arrange(layout, layout.card_width / HUD_CARD_WIDTH)
 
     def slider_changed(self, value) -> None:  # noqa: F811
         # The playback path is one way into the selection: the slider drives the
@@ -4209,10 +3445,9 @@ class GuiReplayer(QWidget):
         self.frame_index = value
         if getattr(self, "states", None):
             self._sync_replayer_controls()
-            self._maybe_start_fold_animation(value)
             self._refresh_history()
             self._hud_step()
-        self.update()
+            self._show_frame()
 
     def _history_blind(self) -> Decimal | None:
         """The big blind the history counts amounts in, once the replayer can show them (#824)."""
@@ -4249,13 +3484,11 @@ class GuiReplayer(QWidget):
             self.play_clicked(False)
         self._seek_slider(max(0, min(self.stateSlider.maximum(), index)))
 
-    def _seek_slider(self, index: int, *, animate: bool = False) -> None:
+    def _seek_slider(self, index: int) -> None:
         """Move the slider and the displayed frame, including after an indexed selection."""
         self.stateSlider.setValue(index)
         if self._frame_on_screen() != index:
             self.slider_changed(index)
-        if not animate:
-            self._clear_replay_animations(index)
 
     def history_clicked(self, _checked: bool = False) -> None:
         """Open the action history, or close it when it is already open."""
@@ -4274,64 +3507,6 @@ class GuiReplayer(QWidget):
         self._refresh_history(rebuild=True)
         self.history_dialog.raise_()
         self.history_dialog.activateWindow()
-
-    def _clear_replay_animations(self, frame_index: int) -> None:
-        """Discard animation state belonging to a different frame or hand."""
-        self._fold_anim.clear()
-        self._discard_anim.clear()
-        self._fold_timer.stop()
-        self._fold_anim_value = frame_index
-
-    def _maybe_start_fold_animation(self, value) -> None:
-        """Trigger fold (muck) and draw (discard) animations for this frame."""
-        if getattr(self, "replay_mode", "hand") == "ofc":
-            return
-        if value == self._fold_anim_value:
-            return
-        forward_step = self._fold_anim_value is not None and value == self._fold_anim_value + 1
-        self._clear_replay_animations(value)
-        # A jump or reverse step already represents the requested frame. Do not
-        # replay the transition or leave an earlier animation on the table.
-        if not forward_step:
-            return
-        states = getattr(self, "states", None)
-        if not states or value < 0 or value >= len(states):
-            return
-        state = states[value]
-        now = time.monotonic()
-        started = False
-        for p in state.players.values():
-            if not getattr(p, "justacted", False):
-                continue
-            action = getattr(p, "action", None) or ""
-            if action == "folds":
-                self._fold_anim[p.name] = now
-                started = True
-            elif action.startswith("discards") and getattr(p, "discardCount", 0):
-                self._discard_anim[p.name] = now
-                started = True
-        if started and not self._fold_timer.isActive():
-            self._fold_timer.start(16)
-
-    def _fold_tick(self) -> None:
-        now = time.monotonic()
-        self._fold_anim = {n: t for n, t in self._fold_anim.items() if now - t < self._FOLD_DURATION}
-        self._discard_anim = {n: t for n, t in self._discard_anim.items() if now - t < self._FOLD_DURATION}
-        self.update()
-        if not self._fold_anim and not self._discard_anim:
-            self._fold_timer.stop()
-
-    def _fold_progress(self, name: str) -> float:
-        t0 = self._fold_anim.get(name)
-        if t0 is None:
-            return 1.0
-        return max(0.0, min(1.0, (time.monotonic() - t0) / self._FOLD_DURATION))
-
-    def _discard_progress(self, name: str):
-        t0 = self._discard_anim.get(name)
-        if t0 is None:
-            return None
-        return max(0.0, min(1.0, (time.monotonic() - t0) / self._FOLD_DURATION))
 
     def play_clicked(self, checkState) -> None:  # noqa: F811
         self.playing = not self.playing
@@ -4365,7 +3540,7 @@ class GuiReplayer(QWidget):
         self._seek_slider(max(0, self._frame_on_screen() - 1))
 
     def next_clicked(self, checkState) -> None:
-        self._seek_slider(min(self.stateSlider.maximum(), self._frame_on_screen() + 1), animate=True)
+        self._seek_slider(min(self.stateSlider.maximum(), self._frame_on_screen() + 1))
 
     def street_clicked(self, checkState, street) -> None:
         if getattr(self, "replay_mode", "hand") == "ofc" and str(street).startswith("ROUND"):

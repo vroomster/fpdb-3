@@ -285,6 +285,8 @@ def test_the_export_of_a_table_is_the_rows_on_screen(open_screen, tmp_path: Path
     from fpdb_3_legacy.table_export import write_table
 
     assembly = open_screen("hand viewer")
+    for column in assembly.page.colnum:
+        assembly.page._set_column_visible(column, True)
     target = tmp_path / "hands.csv"
     write_table(assembly.page.view, target, delimiter=",")
 

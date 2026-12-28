@@ -122,6 +122,25 @@ class AnnotationActions:
             self.host._annotation_population_changed()  # pylint: disable=protected-access
         return saved
 
+    def mark_to_review(self, hand_id: int) -> bool:
+        """Favorite the hand if it is not one, and put it on the list to review.
+
+        Never removes anything: what the page knows of the hand may be out of date, as
+        another window can have marked it since.
+        """
+        hand_id = int(hand_id)
+        repo = HandBookmarkRepository(self.db)
+
+        def work() -> None:
+            repo.mark(hand_id)
+            repo.set_review_status(hand_id, REVIEW_UNREVIEWED)
+
+        saved = self._save(work)
+        if saved:
+            self.host._annotation_refreshed([hand_id])  # pylint: disable=protected-access
+            self.host._annotation_population_changed()  # pylint: disable=protected-access
+        return saved
+
     def toggle_favorite(self, hand_id: int) -> bool | None:
         """Add or remove one favorite, asking first when data would go with it.
 

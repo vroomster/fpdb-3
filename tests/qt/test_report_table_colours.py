@@ -265,6 +265,7 @@ def _viewer(qtbot) -> Report:
 @pytest.mark.parametrize("state", ["normal", "hover"])
 def test_the_flags_are_painted_in_their_amber(qtbot, state) -> None:
     window, view, _column = _viewer(qtbot)
+    window._set_column_visible("Flags", True)  # type: ignore[attr-defined]  # hidden until asked for
     for row in range(5):
         cell = _cell(view, row, window.colnum["Flags"], state)  # type: ignore[attr-defined]
         red, green, blue = color_contrast.rgb(cell.ink)
@@ -624,7 +625,7 @@ def test_ring_stats_selected_rows_read_under_every_theme(qtbot, monkeypatch) -> 
             monkeypatch.setattr(manager, "_qt_material_theme", theme)
             assert manager._apply_theme_to_application(theme), theme
             colors = manager.get_legacy_palette()
-            pair = (colors["selection"].lower(), colors["highlighted_text"].lower())
+            pair = (colors["selection"].lower(), colors["selection_text"].lower())
             for state in ("selected", "selected hover", "selected focus"):
                 cell = _cell(view, 0, 0, state)
                 if cell != pair or cell.ratio < color_contrast.TEXT_MIN:

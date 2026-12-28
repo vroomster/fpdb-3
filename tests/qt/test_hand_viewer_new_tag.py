@@ -58,7 +58,7 @@ def _check(catalog: Any, name: str) -> None:
 def test_a_tag_typed_in_the_picker_is_created_and_put_on_the_selected_hand(qtbot, viewer, with_button) -> None:
     hand_id = viewer.hand_ids[0]
     viewer.reload_hands(viewer.hand_ids[:2])
-    viewer.view.selectRow(0)
+    viewer._select_hand_row(viewer.displayed_hand_ids()[0])
     catalog = _open_picker(qtbot, viewer)
 
     qtbot.keyClicks(catalog.new_tag, "river spot")
@@ -92,7 +92,7 @@ def test_a_refused_name_is_explained_and_tags_nothing(qtbot, viewer, monkeypatch
     hand_id = viewer.hand_ids[0]
     HandBookmarkRepository(viewer.db).delete_tag("Bluff")
     viewer.reload_hands([hand_id])
-    viewer.view.selectRow(0)
+    viewer._select_hand_row(viewer.displayed_hand_ids()[0])
     catalog = _open_picker(qtbot, viewer)
     said: list[str] = []
     monkeypatch.setattr("fpdb_3_legacy.hand_annotation_actions.QMessageBox.warning", lambda *a, **_k: said.append(a[2]))
@@ -127,7 +127,7 @@ def test_several_tags_fit_in_one_opening_with_a_review_filter_on(qtbot, viewer, 
     """A reload closes the list, so the one a tag asks for waits until the list is done."""
     hand_id = viewer.hand_ids[0]
     viewer.reload_hands([hand_id])
-    viewer.view.selectRow(0)
+    viewer._select_hand_row(viewer.displayed_hand_ids()[0])
     loads: list[bool] = []
     monkeypatch.setattr(viewer, "_favorite_filters_active", lambda: True)
     monkeypatch.setattr(viewer, "loadHands", lambda _state: loads.append(viewer.reload_hands([hand_id])))

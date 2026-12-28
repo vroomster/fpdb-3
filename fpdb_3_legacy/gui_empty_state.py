@@ -119,6 +119,18 @@ def _message(reason: NoDataReason) -> tuple[str, str]:
     return messages[reason]
 
 
+def headline(reason: NoDataReason, *, db: Any = None, tables: tuple[str, ...] = ("Hands",)) -> str:
+    """One line on why there is nothing to show, for a report that says so without a popup."""
+    return _message(_specific(reason, db, tables))[0]
+
+
+def _specific(reason: NoDataReason, db: Any, tables: tuple[str, ...]) -> NoDataReason:
+    """``reason``, or that the database holds nothing at all when that is why."""
+    if db is not None and reason in (NoDataReason.NO_ROWS, NoDataReason.NO_HERO) and database_is_empty(db, tables):
+        return NoDataReason.EMPTY_DATABASE
+    return reason
+
+
 def missing_filter_reason(
     *,
     sites: Any = None,
@@ -191,13 +203,12 @@ def show_no_data(
     headless callers and tests can use it. ``quiet`` logs without the popup; by
     default it is whether ``parent`` is loading itself (:func:`automatic_load`).
     """
-    if db is not None and reason in (NoDataReason.NO_ROWS, NoDataReason.NO_HERO) and database_is_empty(db, tables):
-        reason = NoDataReason.EMPTY_DATABASE
+    reason = _specific(reason, db, tables)
 
-    headline, hint = _message(reason)
+    title, hint = _message(reason)
     # An empty result is a normal UI state (a filter that matches nothing), not
     # a problem: INFO, so it does not drown the real warnings (#869).
-    log.info("%s: no data (%s) - %s", context or "GUI", reason.value, headline)
+    log.info("%s: no data (%s) - %s", context or "GUI", reason.value, title)
 
     if quiet is None:
         quiet = is_automatic_load(parent)
@@ -207,7 +218,7 @@ def show_no_data(
     msg = QMessageBox(parent)
     msg.setIcon(QMessageBox.Icon.Information)
     msg.setWindowTitle(_("No data to display"))
-    msg.setText(headline)
+    msg.setText(title)
     msg.setInformativeText(hint)
     msg.exec()
     return reason

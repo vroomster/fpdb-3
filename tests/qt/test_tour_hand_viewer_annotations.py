@@ -334,3 +334,23 @@ def test_an_edit_in_the_replayer_refreshes_the_row_and_the_population(viewer, mo
 
     assert refreshed == [[42]], "the replayer's annotation edit never reached the table"
     assert loads == [1], "the review-filter population was not read again"
+
+
+def test_the_selected_hand_is_on_the_table_and_can_be_marked_to_review(viewer, qtbot) -> None:
+    from tests.qt.test_graphite_layout import _played_hand
+
+    _row(viewer, 1)
+    viewer.hands[1] = _played_hand()
+    viewer.view.selectRow(0)
+    assert "Hero: wins $6.50" in viewer.preview.table.described()
+    marked: list[int] = []
+    with (
+        patch.object(viewer.annotations, "mark_to_review", side_effect=lambda hand: marked.append(hand) or True),
+        patch.object(viewer.annotations, "review_status_of", return_value="unreviewed"),
+    ):
+        qtbot.mouseClick(viewer.preview.review_button, Qt.MouseButton.LeftButton)
+    assert marked == [1]
+    assert not viewer.preview.review_button.isEnabled()
+
+    viewer.view.clearSelection()
+    assert viewer.preview.table.steps is None

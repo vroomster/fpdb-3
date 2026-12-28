@@ -149,11 +149,14 @@ class _SearchField(QLineEdit):
 
 
 class _Popup(QFrame):
+    closed = Signal()
+
     def __init__(self, owner: MultiSelect) -> None:
         super().__init__(owner, Qt.WindowType.Popup)
         self.setObjectName("filterMultiSelectPopup")
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.search = _SearchField(owner)
+        self.search.setObjectName("optionSearch")  # what is typed here is not a value
         self.list = QListView()
         self.list.setUniformItemSizes(True)
         self.list.setAccessibleName(_("Options"))
@@ -198,18 +201,18 @@ class _Popup(QFrame):
         the system palette's ground left it white on white under a dark theme (#1151).
         """
         self.setStyleSheet(
-            "QFrame#filterMultiSelectPopup { border: 1px solid palette(mid); background: palette(window); }"
-            "QLineEdit { background: palette(base); border: 1px solid palette(mid);"
-            " border-radius: 3px; padding: 2px 4px; }"
-            "QLineEdit:focus { border-color: palette(highlight); }"
+            f"QFrame#filterMultiSelectPopup {{ border: 1px solid {colors['border']}; background: {colors['panel']}; }}"
+            f"QLineEdit {{ background: {colors['input']}; color: {colors['text']};"
+            f" border: 1px solid {colors['border']}; border-radius: 3px; padding: 2px 4px; }}"
+            f"QLineEdit:focus {{ border-color: {colors['accent_indicator']}; }}"
             f"QListView {{ background: {colors['base']}; alternate-background-color: {colors['panel']};"
-            " border: 1px solid palette(mid); }"
+            f" border: 1px solid {colors['border']}; }}"
             f"QListView::item {{ color: {colors['text']}; padding: 2px 4px; }}"
             f"QListView::item:hover, QListView::item:selected {{ background: {colors['selection']};"
-            f" color: {colors['highlighted_text']}; selection-color: {colors['highlighted_text']}; }}"
-            "QPushButton { background: palette(base); border: 1px solid palette(mid);"
-            " border-radius: 3px; padding: 2px 6px; }"
-            "QPushButton:hover, QPushButton:focus { border-color: palette(highlight); }",
+            f" color: {colors['selection_text']}; selection-color: {colors['selection_text']}; }}"
+            f"QPushButton {{ background: {colors['input']}; color: {colors['text']};"
+            f" border: 1px solid {colors['border']}; border-radius: 3px; padding: 2px 6px; }}"
+            f"QPushButton:hover, QPushButton:focus {{ border-color: {colors['accent_indicator']}; }}",
         )
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802  # pylint: disable=invalid-name  # Qt override
@@ -218,11 +221,16 @@ class _Popup(QFrame):
             return
         super().keyPressEvent(event)
 
+    def hideEvent(self, event) -> None:  # noqa: N802  # pylint: disable=invalid-name  # Qt override
+        super().hideEvent(event)
+        self.closed.emit()
+
 
 class MultiSelect(QToolButton):
     """Closed summary button plus searchable popup."""
 
     selectionChanged = Signal()  # noqa: N815
+    popupClosed = Signal()  # noqa: N815  # the list left the screen: the edit is over
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -236,6 +244,7 @@ class MultiSelect(QToolButton):
         self._summary: Summary = summarize(ALL, ())
         self._popup = _Popup(self)
         self._popup.list.setModel(self._proxy)
+        self._popup.closed.connect(self.popupClosed)
         self.setObjectName("filterMultiSelect")
         # An arrow beside the value, drawn by the style: a closed selector that looks
         # like static text is the complaint this answers (#1089). It is the button's
@@ -245,7 +254,7 @@ class MultiSelect(QToolButton):
         self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.clicked.connect(self.show_popup)
+        self.clicked.connect(lambda _checked=False: self.show_popup())
         self._popup.search.textChanged.connect(self._on_search)
         self._model.itemChanged.connect(self._on_item_changed)
         b = self._popup.buttons
@@ -302,11 +311,13 @@ class MultiSelect(QToolButton):
         super().setAccessibleName(name)
         self._refresh_summary()
 
-    def show_popup(self) -> None:
+    def show_popup(self, anchor: object = None) -> None:
+        """Open the list under this button, or under ``anchor`` when another widget stands for it."""
+        under = anchor if isinstance(anchor, QWidget) else self
         self._popup.search.clear()
-        self._popup.setMinimumWidth(max(self.width(), 220))
-        self._popup.resize(self._popup.minimumWidth(), 280)
-        self._popup.move(self.mapToGlobal(self.rect().bottomLeft()))
+        self._popup.setMinimumWidth(max(under.width(), 220 if under is self else 300))
+        self._popup.resize(self._popup.minimumWidth(), 280 if under is self else 340)
+        self._popup.move(under.mapToGlobal(under.rect().bottomLeft()))
         self._popup.show()
         self._popup.search.setFocus()
 

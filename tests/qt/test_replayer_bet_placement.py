@@ -21,16 +21,16 @@ from unittest.mock import MagicMock
 
 import pytest
 from PySide6.QtCore import QPointF, QRectF, QSizeF
-from PySide6.QtWidgets import QApplication
 
 from fpdb_3_legacy.GuiReplayer import GuiReplayer
 from fpdb_3_legacy.replayer_chip_painter import inside_ellipse, place_along, place_row
 from fpdb_3_legacy.replayer_money import table_money
+from tests.helpers.scene import paint_scene
 
 pytestmark = pytest.mark.qt
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "hands" / "pokerstars" / "holdem"
-DEFAULT_SIZE = (1800, 1080)
+DEFAULT_SIZE = (1440, 860)
 LARGE_SIZE = (2560, 1440)
 
 
@@ -102,14 +102,25 @@ def _fixture(tmp_path: Path, name: str) -> Path:
     return copy
 
 
+def _paint(replayer: GuiReplayer, size: tuple[int, int] = DEFAULT_SIZE):
+    """The step on screen as a shared image draws it: its chips, amounts and dealer button."""
+    scene = paint_scene(
+        replayer.replay_model.hand,
+        replayer.stateSlider.value(),
+        size,
+        hero=replayer.Heroes,
+        big_blind=replayer._active_big_blind(),
+    )
+    return scene.chips
+
+
 def _seat_body(seat) -> QPointF:
     return seat.cards_rect.united(seat.panel_rect).center()
 
 
-def _check_frame(replayer: GuiReplayer, where: str) -> int:
+def _check_frame(replayer: GuiReplayer, size: tuple[int, int], where: str) -> int:
     """Every amount of the frame on the felt, clear of everything else, and by its owner."""
-    replayer.canvas.grab()
-    chips = replayer.chips
+    chips = _paint(replayer, size)
     seats = chips.layout.seats
     lift = chips.layout.card_height * 0.2
     taken = [seat.cards_rect.adjusted(0, -lift, 0, lift) for seat in seats.values()]
@@ -139,14 +150,12 @@ def test_every_amount_stays_clear_for_every_seat_count(qtbot, config, importer, 
 
     most = 0
     for size in (DEFAULT_SIZE, LARGE_SIZE):
-        replayer.resize(*size)
-        qtbot.wait(20)
         for big_blinds in (False, True):
             replayer.bb_amounts_box.setChecked(big_blinds)
             for frame in range(replayer.stateSlider.maximum() + 1):
                 replayer.stateSlider.setValue(frame)
                 where = f"{players} players, {size}, {'BB' if big_blinds else 'money'}, frame {frame}"
-                most = max(most, _check_frame(replayer, where))
+                most = max(most, _check_frame(replayer, size, where))
     assert most == players, "the crowded frame did not show every seat's bet"
 
 
@@ -155,8 +164,7 @@ def _frames(replayer: GuiReplayer) -> list[tuple[list[str], list[str]]]:
     frames = []
     for frame in range(replayer.stateSlider.maximum() + 1):
         replayer.stateSlider.setValue(frame)
-        replayer.canvas.grab()
-        pills = replayer.chips.pills
+        pills = _paint(replayer).pills
         frames.append(
             (
                 [pill.text for pill in pills if not pill.owner],
@@ -171,7 +179,6 @@ def test_a_side_pot_hand_shows_each_pot_the_returned_bet_and_the_winnings(
 ) -> None:
     """Alice all-in for 80, Carol for 100, Bob bets 40 on the flop: 20 of it comes back."""
     replayer = _replayer(qtbot, config, importer, fresh_db, _fixture(tmp_path, "side_pot_returned.txt"))
-    replayer.resize(*DEFAULT_SIZE)
 
     frames = _frames(replayer)
 
@@ -212,16 +219,13 @@ def test_no_bet_is_counted_twice(qtbot, config, importer, fresh_db, tmp_path, ha
 def test_the_dealer_button_is_placed_before_the_bets(qtbot, config, importer, fresh_db, tmp_path) -> None:
     """A bet moves off the button rather than the button off the bet."""
     replayer = _replayer(qtbot, config, importer, fresh_db, _fixture(tmp_path, "cash_nl_6max.txt"))
-    replayer.resize(*DEFAULT_SIZE)
-    QApplication.processEvents()  # the rows under the canvas take their height before it is measured
     replayer.stateSlider.setValue(0)
-    replayer.canvas.grab()
-    empty = QRectF(replayer.chips.dealer_rect)
+    empty = QRectF(_paint(replayer).dealer_rect)
 
-    for frame in range(replayer.stateSlider.maximum() + 1):
+    # The result also makes room for the winning combination.
+    for frame in range(replayer.stateSlider.maximum()):
         replayer.stateSlider.setValue(frame)
-        replayer.canvas.grab()
-        assert replayer.chips.dealer_rect == empty
+        assert _paint(replayer).dealer_rect == empty
 
 
 # --------------------------------------------------------------------------- #

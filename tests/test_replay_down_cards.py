@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -123,15 +122,15 @@ def test_draw_and_community_games_have_no_down_slots(legacy_config, parser, rela
 
 
 def test_an_8_game_tournament_is_named_and_each_of_its_games_has_a_felt_label(legacy_config) -> None:
+    from fpdb_3_legacy.hand_share import game_name
+
     hands = parse(legacy_config, STARS, "tour/Stars/Mixed/8-Game-2max-STT-play-100-201306.homeGame.shootout.txt")
     assert mixed_game_label((hand.gametype["category"], hand.gametype["limitType"]) for hand in hands) == "8-Game"
     labels = {}
     for hand in hands:
-        replayer, _frames = frames_of(hand)
-        labels[(hand.gametype["category"], hand.gametype["limitType"])] = replayer._felt_game_label()
+        labels[hand.gametype["category"]] = game_name(hand.gametype["category"])
     assert set(labels.values()) >= {
         "2-7 Triple Draw",
-        "Limit Hold'em",
         "Omaha Hi/Lo",
         "Razz",
         "7 Card Stud",
@@ -188,26 +187,32 @@ def test_down_cards_are_drawn_lower_and_tinted() -> None:
     from PySide6.QtCore import QRectF
     from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 
-    from fpdb_3_legacy.GuiReplayer import GuiReplayer
+    from fpdb_3_legacy.GuiReplayer import CARD_SPACING_RATIO
     from fpdb_3_legacy.replay_down_cards import DOWN_CARD_DROP
+    from fpdb_3_legacy.replay_scene import ReplayScenePainter, SceneOptions
 
     width, height = 30, 42
     white = QPixmap(width, height)
     white.fill(QColor("white"))
-    fake = SimpleNamespace(cardImages=[white] * 53, cardwidth=width, cardheight=height)
+    scene = ReplayScenePainter(
+        SceneOptions(
+            card_images=[white] * 53,
+            render_card_width=width,
+            render_card_height=height,
+            render_card_spacing=width * CARD_SPACING_RATIO,
+        )
+    )
     background = QColor("#14452f")
 
     def render(down: frozenset[int]) -> QImage:
         image = QImage(400, 120, QImage.Format.Format_ARGB32)
         image.fill(background)
         painter = QPainter(image)
-        GuiReplayer._draw_cards(
-            fake, painter, ["2s", "3s", "4s", "5s", "6s", "7s", "8s"], QRectF(0, 20, 400, 80), down_indices=down
+        scene._draw_cards(
+            painter, ["2s", "3s", "4s", "5s", "6s", "7s", "8s"], QRectF(0, 20, 400, 80), down_indices=down
         )
         painter.end()
         return image
-
-    from fpdb_3_legacy.GuiReplayer import CARD_SPACING_RATIO
 
     spacing = width * CARD_SPACING_RATIO
     first_x = 200 - (width + spacing * 6) / 2

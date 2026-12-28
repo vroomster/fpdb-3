@@ -61,7 +61,7 @@ def get_modern_qss() -> str:
     # A pair made to read. White on the accent, 1.23:1 on dark_teal, was only hidden by the
     # application's own rule for the selected rows (#1151).
     selection = c.get("selection", accent)
-    selection_text = c.get("highlighted_text", "#101820")
+    selection_text = c.get("selection_text", c.get("highlighted_text", "#101820"))
 
     # Up/Down (Profit/Loss colors)
     color_up = c.get("graph_up", "#48bb78")
@@ -81,25 +81,22 @@ def get_modern_qss() -> str:
     border_rgba = "rgba(255, 255, 255, 0.08)" if dark else "rgba(0, 0, 0, 0.08)"
     grid_rgba = "rgba(255, 255, 255, 0.06)" if dark else "rgba(0, 0, 0, 0.06)"
     alt_bg_rgba = "rgba(255, 255, 255, 0.02)" if dark else "rgba(0, 0, 0, 0.02)"
-    card_border_rgba = "rgba(255, 255, 255, 0.12)" if dark else "rgba(0, 0, 0, 0.12)"
 
     return f"""
     /* Style général des onglets - Flat / Web moderne */
     QTabWidget::panel {{
-        border: 1px solid {border_rgba};
+        border: 0;
         background-color: {bg_window};
-        border-radius: 8px;
     }}
     QTabBar::tab {{
         background-color: transparent;
         color: {muted_color};
         border: none;
-        padding: 10px 20px;
+        padding: 9px 14px;
         margin-right: 4px;
-        font-weight: bold;
-        font-size: 12px;
-        text-transform: uppercase;
-        letter-spacing: 0.5px;
+        font-weight: 600;
+        font-size: 13px;
+        text-transform: none;
     }}
     QTabBar::tab:selected {{
         color: {accent};
@@ -110,33 +107,48 @@ def get_modern_qss() -> str:
         border-bottom: 2px solid {border_rgba};
     }}
 
-    /* Cartes KPI du Tableau de bord */
+    /* The dashboard: numbers on the page itself, without boxes around them */
+    QScrollArea#dashboard, QWidget#dashboardPage {{
+        background-color: {bg_window};
+        border: 0;
+    }}
+    QGraphicsView#profitCurve {{
+        border: 0;
+    }}
     QFrame#kpiCard {{
-        background-color: {bg_card};
-        border: 1px solid {card_border_rgba};
-        border-radius: 8px;
+        background-color: transparent;
+        border: 0;
     }}
     QLabel#kpiTitle {{
         color: {muted_color};
-        font-size: 11px;
-        font-weight: bold;
-        text-transform: uppercase;
-        letter-spacing: 0.5px;
+        font-size: 12px;
+        font-weight: 400;
+    }}
+    QLabel#styleBarText {{
+        color: {text_color};
+        font-size: 13px;
     }}
     QLabel#kpiValue {{
         color: {text_color};
-        font-size: 22px;
-        font-weight: bold;
+        font-size: 20px;
+        font-weight: 600;
     }}
     QLabel#kpiValueGreen {{
         color: {color_up};
-        font-size: 22px;
-        font-weight: bold;
+        font-size: 20px;
+        font-weight: 600;
     }}
     QLabel#kpiValueRed {{
         color: {color_down};
-        font-size: 22px;
-        font-weight: bold;
+        font-size: 20px;
+        font-weight: 600;
+    }}
+
+    QFrame#kpiCard[lead="true"] QLabel {{
+        font-size: 36px;
+    }}
+    QFrame#kpiCard[lead="true"] QLabel#kpiTitle {{
+        font-size: 12px;
     }}
 
     /* Tableaux de statistiques modernisés (sans grille verticale) */
@@ -145,9 +157,8 @@ def get_modern_qss() -> str:
         gridline-color: transparent; /* Masquer la grille système par défaut */
         selection-background-color: {selection};
         selection-color: {selection_text};
-        border: 1px solid {border_rgba};
-        border-radius: 8px;
-        font-size: 12px;
+        border: 0;
+        font-size: 13px;
         alternate-background-color: {alt_bg_rgba};
     }}
     QTableView::item {{
@@ -161,19 +172,26 @@ def get_modern_qss() -> str:
         selection-color: {selection_text}; /* the ink Qt paints, which `color` alone does not set */
     }}
     QHeaderView::section {{
-        background-color: {bg_card};
+        background-color: {bg_window};
         color: {muted_color};
-        padding: 10px 12px;
+        padding: 8px 12px;
         border: none;
-        border-bottom: 2px solid {accent}; /* Soulignement de l'en-tête */
-        font-weight: bold;
-        font-size: 11px;
-        text-transform: uppercase;
-        letter-spacing: 0.5px;
+        border-bottom: 1px solid {border_color};
+        font-weight: 600;
+        font-size: 12px;
+        text-transform: none;
     }}
     QHeaderView::section:hover {{
-        background-color: {accent};
-        color: #ffffff;
+        color: {text_color};
+    }}
+    QTableWidget#plainTable {{
+        background-color: {bg_window};
+    }}
+    QTableWidget#plainTable::item {{
+        padding: 0 5px;
+    }}
+    QTableWidget#plainTable QHeaderView::section {{
+        padding: 6px 8px;
     }}
 
     /* Scrollbars */

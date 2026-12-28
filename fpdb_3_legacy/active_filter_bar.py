@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtWidgets import QLabel, QLayout, QLayoutItem, QSizePolicy, QToolButton, QWidget
@@ -10,15 +11,19 @@ from PySide6.QtWidgets import QLabel, QLayout, QLayoutItem, QSizePolicy, QToolBu
 from fpdb_3_legacy.filter_chips import Chip
 from fpdb_3_legacy.i18n import gettext as _
 
+if TYPE_CHECKING:
+    from fpdb_3_legacy.filter_fields import FilterFields
+
 __all__ = ["ActiveFilterBar"]
 
 
-class _FlowLayout(QLayout):
+class FlowLayout(QLayout):
     """Chips wrap onto further lines instead of widening the report."""
 
     def __init__(self, parent: QWidget | None = None, spacing: int = 4) -> None:
         super().__init__(parent)
         self._items: list[QLayoutItem] = []
+        self.trailing: QWidget | None = None  # kept at the right end of the first line
         self.setSpacing(spacing)
         self.setContentsMargins(0, 0, 0, 0)
 
@@ -78,14 +83,33 @@ class _FlowLayout(QLayout):
         margins = self.contentsMargins()
         area = rect.adjusted(margins.left(), margins.top(), -margins.right(), -margins.bottom())
         x, y, line_height = area.x(), area.y(), 0
+        right = area.right() + 1
+        rows: list[tuple[QLayoutItem, QRect]] = []
+
+        def end_line() -> None:
+            if apply:  # one middle line: a title, a field and a link differ in height
+                for placed, spot in rows:
+                    placed.setGeometry(spot.translated(0, (line_height - spot.height()) // 2))
+            rows.clear()
+
+        trailing = next((i for i in self._items if self.trailing is not None and i.widget() is self.trailing), None)
+        if trailing is not None:
+            hint = trailing.sizeHint()
+            rows.append((trailing, QRect(QPoint(max(right - hint.width(), x), y), hint)))
+            right -= hint.width() + self.spacing()
+            line_height = hint.height()
         for item in self._items:
+            if item is trailing:
+                continue
             hint = item.sizeHint()
-            if x + hint.width() > area.right() + 1 and line_height > 0:
+            if x + hint.width() > right and x > area.x():
+                end_line()
                 x, y, line_height = area.x(), y + line_height + self.spacing(), 0
-            if apply:
-                item.setGeometry(QRect(QPoint(x, y), hint))
+                right = area.right() + 1
+            rows.append((item, QRect(QPoint(x, y), hint)))
             x += hint.width() + self.spacing()
             line_height = max(line_height, hint.height())
+        end_line()
         return y + line_height - rect.y() + margins.bottom()
 
 
@@ -111,11 +135,13 @@ class ActiveFilterBar(QWidget):
         # the bar has one of its own now, so that it is never drawn on whatever ground the
         # report's results pane happens to use (#1124).
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self._flow = _FlowLayout(self)
+        self._flow = FlowLayout(self)
         self._chips: tuple[Chip, ...] = ()
         self._pending = False
         self._pending_names: tuple[str, ...] = ()  # the criteria that differ, by name (#1089)
         self._toggle: QToolButton | None = None
+        self._title: QLabel | None = None
+        self._fields: FilterFields | None = None
         self._actions: list[QToolButton] = []  # the report's own actions, kept across rebuilds
         self._pending_label = QLabel(_("Changes not applied"))
         self._pending_label.setObjectName("mutedLabel")
@@ -145,6 +171,34 @@ class ActiveFilterBar(QWidget):
         self._actions.append(button)
         self._rebuild()
         return button
+
+    def set_title(self, text: str) -> None:
+        """Name the screen at the start of the bar."""
+        if self._title is None:
+            self._title = QLabel(self)
+            self._title.setObjectName("pageTitle")
+        self._title.setText(text)
+        self._rebuild()
+
+    @property
+    def fields(self) -> FilterFields | None:
+        """The filters shown in the bar, or None beside a sidebar."""
+        return self._fields
+
+    def set_fields(self, fields: FilterFields) -> None:
+        """Show the filters themselves in the bar, each editable where it stands."""
+        self._fields = fields
+        self._flow.setSpacing(8)
+        self._flow.setContentsMargins(20, 14, 20, 10)
+        self._flow.trailing = fields.refresh_button
+        self._rebuild()
+
+    def _row_widgets(self) -> list[QWidget]:
+        """What stands before the chips, in reading order."""
+        widgets: list[QWidget] = [] if self._title is None else [self._title]
+        if self._fields is not None:
+            widgets += [*self._fields.fields.values(), self._fields.more_button, self._fields.refresh_button]
+        return widgets
 
     def enable_sidebar_toggle(self, collapsed: bool = False) -> None:
         """Show a button that hides or shows the sidebar; the bar then stays visible.
@@ -206,6 +260,7 @@ class ActiveFilterBar(QWidget):
             self._rebuild()
 
     def _rebuild(self) -> None:
+        row = self._row_widgets()
         while (item := self._flow.takeAt(0)) is not None:
             widget = item.widget()
             if widget is not None and widget not in (
@@ -213,6 +268,7 @@ class ActiveFilterBar(QWidget):
                 self._status_label,
                 self._toggle,
                 *self._actions,
+                *row,
             ):
                 widget.setParent(None)
                 widget.deleteLater()
@@ -221,7 +277,13 @@ class ActiveFilterBar(QWidget):
         if self._toggle is not None:
             self._flow.addWidget(self._toggle)
             self._toggle.show()
+        for widget in row:
+            self._flow.addWidget(widget)
+            widget.show()
+        shown = {} if self._fields is None else self._fields.fields
         for chip in self._chips:
+            if chip.criterion in shown:
+                continue  # its field says it already
             widget = self._button(chip)
             self._flow.addWidget(widget)
             widget.show()
@@ -242,7 +304,7 @@ class ActiveFilterBar(QWidget):
             action.show()
         self._flow.invalidate()
         self.setVisible(
-            bool(self._chips) or self._pending or bool(self._status) or self._toggle is not None or bool(self._actions)
+            bool(row) or bool(self._chips) or self._pending or bool(self._status) or self._toggle is not None or bool(self._actions)
         )
 
     def _button(self, chip: Chip) -> QWidget:

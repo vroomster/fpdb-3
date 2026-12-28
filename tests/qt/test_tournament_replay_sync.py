@@ -18,6 +18,7 @@ class _Viewer(SimpleNamespace):
     """Weak-referenceable holder for the real viewer methods and table widgets."""
 
     row_activated = TourHandViewer.row_activated
+    open_in_replayer = TourHandViewer.open_in_replayer
     _chip_series = TourHandViewer._chip_series
     _show_chip_series = TourHandViewer._show_chip_series
     _close_chip_graph = TourHandViewer._close_chip_graph

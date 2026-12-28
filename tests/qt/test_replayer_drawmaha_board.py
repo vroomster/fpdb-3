@@ -110,7 +110,7 @@ def test_the_canvas_draws_the_board_streets_of_the_frame(drawmaha_replayer) -> N
     with_board = _canvas_png(drawmaha_replayer)
 
     drawmaha_replayer.states[last].renderBoard -= set(BOARD_STREETS)
-    drawmaha_replayer.select_frame(last)
+    drawmaha_replayer.canvas.refresh()
     without_board = _canvas_png(drawmaha_replayer)
 
     assert with_board != without_board

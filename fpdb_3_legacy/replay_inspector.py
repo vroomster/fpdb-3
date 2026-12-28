@@ -26,8 +26,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPoint, QSize, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygon
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fpdb_3_legacy.color_contrast import readable_on
 from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.replay_chip_graph import MiniChipGraph
 from fpdb_3_legacy.replay_chip_series import ChipSeries
@@ -60,21 +61,6 @@ _TILES_PER_ROW = 3
 
 # Qt's largest widget size: what lifts a maximum width set while collapsed.
 _QWIDGETSIZE_MAX = (1 << 24) - 1
-
-# The frame of the selected timeline row: bright, and the same whatever the action,
-# so the selection never reads as the action's own colour.
-_SELECTED_FRAME = "#41E6FF"
-
-# A key figure's tile colour, by the row's semantic key (replayer_panel): the bet's
-# size in cyan, the call in teal, the equity the call needs in yellow, the pot odds
-# in mint. Other keys keep the panel's neutral tile.
-TILE_STYLES = {
-    "bet_size": ("#32D5EA", "#0F2E3D"),
-    "call_amount": ("#35D0BA", "#0E3A34"),
-    "required_equity": ("#F7D54A", "#43391B"),
-    "required_chip_equity": ("#F7D54A", "#43391B"),
-    "pot_odds": ("#53DF9B", "#173B31"),
-}
 
 # A row's functional band, drawn as a chip (text on its own colour): a shallow SPR in
 # amber, a deep one in cyan. Descriptive, never a verdict.
@@ -101,10 +87,9 @@ class TimelineRow:
 
 
 class TimelineDelegate(QStyledItemDelegate):
-    """Paints a history line: its action's chip colours and glyph, and a bright frame when selected.
+    """Paints a history line in the theme's ink: its action's glyph, its number, its words.
 
-    The selection is drawn independently of the action's type: a raise keeps its
-    orange, with the bright frame and a marker on top of it.
+    The step on screen has the theme's soft accent behind it, whatever the action.
     """
 
     def __init__(self, inspector: ReplayInspector, parent: QWidget | None = None) -> None:
@@ -117,19 +102,18 @@ class TimelineDelegate(QStyledItemDelegate):
         rect = option.rect.adjusted(2, 1, -2, -1)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         if index.data(_KIND_ROLE) == "street":
-            self._paint_street(painter, rect, str(index.data(Qt.ItemDataRole.DisplayRole) or ""))
             if selected:
-                self._draw_selected_frame(painter, rect)
+                self._draw_selected(painter, rect)
+            self._paint_street(painter, rect, str(index.data(Qt.ItemDataRole.DisplayRole) or ""))
         else:
             self._paint_action(painter, rect, index, selected)
         painter.restore()
 
-    @staticmethod
-    def _draw_selected_frame(painter: QPainter, rect) -> None:
-        """The bright frame of the step shown: the same whatever the row, action or street heading."""
-        painter.setPen(QPen(QColor(_SELECTED_FRAME), 2))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 5, 5)
+    def _draw_selected(self, painter: QPainter, rect) -> None:
+        """The ground of the step shown: the same whatever the row, action or street heading."""
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(self._inspector.theme.get("accent_soft", "#24364A")))
+        painter.drawRoundedRect(rect, 5, 5)
 
     def _paint_street(self, painter: QPainter, rect, text: str) -> None:
         font = QFont(painter.font())
@@ -141,34 +125,20 @@ class TimelineDelegate(QStyledItemDelegate):
 
     def _paint_action(self, painter: QPainter, rect, index, selected: bool) -> None:
         action = index.data(_ACTION_ROLE)
-        style = action_style(action)
-        background = QColor(style.background)
+        theme = self._inspector.theme
+        ground = theme.get("accent_soft", "#24364A") if selected else theme.get("panel", "#1B252B")
         if selected:
-            background = background.lighter(125)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(background))
-        painter.drawRoundedRect(rect, 5, 5)
-        foreground = QColor(style.foreground)
+            self._draw_selected(painter, rect)
         metrics = painter.fontMetrics()
         base_y = rect.center().y() + metrics.ascent() // 2 + 1
-        x = rect.left() + 8
-        if selected:
-            # The selection marker: a small triangle on the row's left edge.
-            center_y = rect.center().y()
-            marker = QPolygon([QPoint(x, center_y - 4), QPoint(x, center_y + 4), QPoint(x + 5, center_y)])
-            painter.setBrush(QBrush(QColor(_SELECTED_FRAME)))
-            painter.drawPolygon(marker)
-            x += 10
-        x = self._draw_glyph(painter, x, base_y, foreground, action_icon(action))
+        glyph_ink = QColor(readable_on(action_style(action).foreground, ground))
+        x = self._draw_glyph(painter, rect.left() + 8, base_y, glyph_ink, action_icon(action))
         number = index.data(_NUMBER_ROLE)
         if number:
-            painter.setPen(QColor(self._inspector.theme.get("muted", "#9AA5AD")))
             x = self._draw_glyph(painter, x, base_y, None, f"{number:02d}", gap=8)
         text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
-        painter.setPen(foreground)
+        painter.setPen(QColor(readable_on(theme.get("text", "#EDF2F5"), ground)))
         painter.drawText(x, base_y, metrics.elidedText(text, Qt.TextElideMode.ElideRight, rect.right() - x - 4))
-        if selected:
-            self._draw_selected_frame(painter, rect)
 
     def _draw_glyph(
         self, painter: QPainter, x: int, base_y: int, color: QColor | None, glyph: str, gap: int = 6
@@ -237,8 +207,7 @@ class ReplayInspector(QFrame):  # pylint: disable=too-many-instance-attributes  
         self.body.setStretchFactor(0, 3)
         self.body.setStretchFactor(1, 1)
         self.body.setStretchFactor(2, 2)
-        # The decision first: about three fifths of the height, the history the rest.
-        self.body.setSizes([600, 400])
+        self.body.setSizes([420, 120, 460])
         outer.addWidget(self.body, 1)
         self._sync_collapse_button()
 
@@ -435,7 +404,7 @@ class ReplayInspector(QFrame):  # pylint: disable=too-many-instance-attributes  
         self.decision_layout.addWidget(card)
 
     def _tile(self, row: PanelRow) -> QFrame:
-        """A key figure as a tile, coloured by its semantic key, not by its translated label."""
+        """A key figure as a tile; the one the section is about is in the accent."""
         tile = QFrame()
         tile.setObjectName("inspectorTileAccent" if row.accent else "inspectorTile")
         tile.setToolTip(row.tooltip)
@@ -449,17 +418,6 @@ class ReplayInspector(QFrame):  # pylint: disable=too-many-instance-attributes  
         value.setObjectName("inspectorTileValueAccent" if row.accent else "inspectorTileValue")
         layout.addWidget(label)
         layout.addWidget(value)
-        style = TILE_STYLES.get(row.key)
-        if style is not None:
-            foreground, background = style
-            width = 2 if row.accent else 1
-            # The objectName selector, not QFrame: QLabel is a QFrame, and a QFrame rule
-            # here would draw the same box around the tile's own labels.
-            tile.setStyleSheet(
-                f"#{tile.objectName()} {{ background: {background}; "
-                f"border: {width}px solid {foreground}; border-radius: 7px; }}"
-            )
-            value.setStyleSheet(f"color: {foreground}; font-weight: 700; font-size: 17px;")
         return tile
 
     def _action(self, row: PanelRow) -> QPushButton:
@@ -591,14 +549,15 @@ class ReplayInspector(QFrame):  # pylint: disable=too-many-instance-attributes  
             #inspectorLabel {{ color: {muted}; font-size: 12px; }}
             #inspectorValue {{ font-weight: 600; font-size: 12px; }}
             #inspectorNote {{ color: {muted}; font-size: 11px; font-style: italic; }}
-            #inspectorAdvanced {{ color: {accent}; background: {tile}; border: 1px solid {border}; border-radius: 6px; padding: 6px 10px; font-weight: 700; font-size: 11px; }}
+            #inspectorAdvanced {{ color: {accent}; background: {tile}; border: 1px solid {border}; border-radius: 6px; padding: 4px 10px; font-weight: 600; font-size: 12px; height: 18px; }}
             #inspectorAdvanced:hover {{ border-color: {accent}; }}
             #inspectorAdvanced:checked {{ background: {accent_soft}; border-color: {accent}; }}
-            #inspectorToggle {{ color: {accent}; border: 1px solid {border}; border-radius: 4px; padding: 2px 7px; }}
+            #inspectorToggle {{ color: {accent}; border: 1px solid {border}; border-radius: 6px; padding: 2px 7px; height: 18px; }}
             /* The timeline lines are painted by TimelineDelegate: their colours come from
                replay_history.action_style, the selection frame is drawn there too. */
             #inspectorTimeline {{ border: none; font-size: 12px; background: transparent;
                 alternate-background-color: transparent; }}
+            #inspectorTimeline::item {{ height: 26px; padding: 0; border: none; }}
             QSplitter::handle {{ background: {border}; }}
             """
         )

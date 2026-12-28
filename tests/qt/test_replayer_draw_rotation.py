@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import re
-import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -111,31 +110,6 @@ def rotation(qtbot, importer, fresh_db, legacy_config, tmp_path):
 
 def _action_indices(widget, action):
     return [i for i, step in enumerate(widget.replay_model.steps) if step.kind == STEP_ACTION and step.action == action]
-
-
-def test_draw_animation_is_cancelled_by_direct_seek(rotation):
-    rotation.play_hand(1)
-    discard = _action_indices(rotation, "discards")[0]
-    rotation.stateSlider.setValue(discard - 1)
-    rotation.stateSlider.setValue(discard)
-    assert rotation._discard_anim
-
-    rotation.select_frame(0)
-    assert not rotation._discard_anim
-    assert not rotation._fold_anim
-
-
-def test_draw_animation_is_cancelled_by_hand_change(rotation):
-    rotation.play_hand(1)
-    discard = _action_indices(rotation, "discards")[0]
-    rotation.stateSlider.setValue(discard - 1)
-    rotation.stateSlider.setValue(discard)
-    assert rotation._discard_anim
-
-    rotation.play_hand(2)
-    assert not rotation._discard_anim
-    assert not rotation._fold_anim
-    assert rotation._frame_on_screen() == 0
 
 
 def test_rotation_seek_and_reload_have_the_same_initial_state(rotation):
@@ -283,21 +257,16 @@ def test_draw_actor_counts_seat_gaps_and_reload(rotation):
         assert rotation._frame_from_state(rotation.states[rotation._frame_on_screen()]) == frames[i]
 
 
-def test_discard_animation_progress_and_reverse_jump(rotation):
+def test_the_table_follows_a_discard_and_a_jump_back(rotation):
     rotation.play_hand(1)
     index = _action_indices(rotation, "discards")[0]
     rotation.stateSlider.setValue(index - 1)
     rotation.stateSlider.setValue(index)
-    assert "alice" in rotation._discard_anim
-    for fraction in (0.0, 0.5, 1.0):
-        rotation._discard_anim["alice"] = time.monotonic() - fraction * rotation._FOLD_DURATION
-        assert rotation._discard_progress("alice") == pytest.approx(fraction, abs=0.01)
+    assert "alice: discards 1" in rotation.canvas.described()
     rotation.stateSlider.setValue(index - 1)
-    assert not rotation._discard_anim
-    rotation.stateSlider.setValue(index + 3)
-    assert not rotation._discard_anim
+    assert "discards" not in rotation.canvas.described()
     rotation.select_frame(index)
-    assert not rotation._discard_anim
+    assert "alice: discards 1" in rotation.canvas.described()
 
 
 def test_draw_walk_has_no_exchange_and_returns_blind_excess(rotation):
@@ -307,7 +276,7 @@ def test_draw_walk_has_no_exchange_and_returns_blind_excess(rotation):
     assert any(state.returned_now for state in rotation.states)
     for index in range(len(rotation.states)):
         rotation.select_frame(index)
-        assert not rotation._discard_anim
+        assert "discards" not in rotation.canvas.described()
 
 
 def test_all_in_player_can_draw_before_another_players_bet(rotation):

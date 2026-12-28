@@ -19,6 +19,7 @@ REPORTS = {
     "GuiTourHandViewer.py": 1,
     "GuiTourneyPlayerStats.py": 2,
     "ring_stats/__init__.py": 2,
+    "results_calendar.py": 1,
 }
 
 

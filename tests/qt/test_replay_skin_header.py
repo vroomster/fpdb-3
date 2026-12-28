@@ -242,20 +242,6 @@ def test_offscreen_frames_of_a_tournament_and_a_cash_hand(
     assert plain.copy(*below) == skinned.copy(*below)
 
 
-def test_the_desktop_canvas_paints_the_header(qtbot, legacy_config, importer, fresh_db, tmp_path, monkeypatch) -> None:
-    folder = tmp_path / "skin"
-    _skin(folder, _header_svg())
-    monkeypatch.setenv("FPDB_REPLAY_SKIN", str(folder))
-    replayer = _hand(qtbot, legacy_config, importer, fresh_db, tmp_path, "tournament_ko.txt")
-    replayer.resize(1280, 800)
-
-    image = replayer.canvas.grab().toImage()
-
-    assert image.pixelColor(int(12 * image.devicePixelRatio()), int(40 * image.devicePixelRatio())) == QColor(
-        HEADER_COLOUR
-    )
-
-
 def test_an_offscreen_layer_is_rendered_at_the_painter_scale(tmp_path: Path) -> None:
     """A 2x frame scales its painter: the layer is rendered in those pixels, not enlarged from 1x."""
     skin = _skin(tmp_path, _header_svg())

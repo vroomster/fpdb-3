@@ -169,3 +169,91 @@ def test_a_refresh_after_an_import_keeps_the_sort(viewer, monkeypatch) -> None:
 
     assert len(viewer.sort_reads) == reads + 1  # the values are read again
     assert _shown(viewer) == sorted(imported, key=_net, reverse=True)[:100]
+
+
+def test_a_sort_does_not_follow_the_hand_a_page_opened_on(viewer) -> None:
+    """The first row is only shown beside the list: a sort starts from the top, and no tag lands on it."""
+    assert viewer.selected_hand_ids() == IDS[:1]
+    assert viewer._annotation_selection() == []
+
+    viewer.sort_hands("Net", descending=True)
+    assert viewer.page == 0
+
+    viewer.view.pressed.emit(viewer.view.currentIndex())
+    assert viewer._annotation_selection() == _shown(viewer)[:1]
+
+
+def test_hands_queried_by_date_are_not_read_seat_by_seat_to_order_them(viewer) -> None:
+    """The tab opens on the latest hands: the database orders them, whatever their number."""
+    latest_first = [1007, 1003, 1005]  # an order the ids do not give
+    cursor = viewer.db.get_cursor.return_value
+    cursor.fetchall.return_value = [(hand_id, "2026-12-01") for hand_id in latest_first]
+    viewer.db.sql.query = {
+        "handsInRangeSessionFilter": "select distinct h.id, h.startTime from Hands h where h.startTime <datetest>",
+        "handViewerSortRows": "select 1",
+        "placeholder": "?",
+    }
+    viewer.filters.replace_placeholders_with_filter_values.side_effect = lambda query: query
+    viewer._sort_column, viewer._sort_descending = "Date", True
+    viewer.sort_reads.clear()
+
+    ids = viewer.get_hand_ids_from_date_range("start", "end")
+    assert cursor.execute.call_args.args[0].endswith("ORDER BY h.startTime DESC, h.id")
+    assert viewer.reload_hands(ids)
+    assert _shown(viewer) == latest_first
+    assert not viewer.sort_reads
+
+    # Hands another screen sends come in no order: their dates are read.
+    assert viewer.reload_hands([1003, 1005, 1007], external_hand_selection=True)
+    assert viewer.sort_reads == [3]
+    assert _shown(viewer) == [1007, 1005, 1003]
+
+
+def test_the_buttons_act_on_the_hand_beside_the_list_not_the_current_row(viewer, monkeypatch) -> None:
+    """Ctrl+Down moves the current row without selecting it: the pane keeps its hand."""
+    from PySide6.QtCore import QItemSelectionModel
+
+    monkeypatch.setattr(viewer.preview, "show_hand", lambda *_args, hand_id, **_kwargs: _show(viewer, hand_id))
+    for hand_id in _shown(viewer)[:2]:
+        viewer.hands[hand_id] = SimpleNamespace(hero="Hero")
+    viewer.view.clearSelection()
+    viewer.view.selectRow(0)
+    shown = viewer.preview.hand_id
+    assert shown == _shown(viewer)[0]
+    viewer.view.selectionModel().setCurrentIndex(
+        viewer.filterModel.index(1, 0), QItemSelectionModel.SelectionFlag.NoUpdate
+    )
+    marked: list[int] = []
+    played: list[int] = []
+    monkeypatch.setattr(viewer.annotations, "mark_to_review", lambda hand_id: marked.append(hand_id) or False)
+    monkeypatch.setattr(viewer, "open_in_replayer", played.append)
+    viewer.preview.reviewRequested.emit()
+    viewer.preview.replayRequested.emit()
+    assert (marked, played) == ([shown], [shown])
+
+
+def _show(widget, hand_id: int) -> None:
+    widget.preview.hand_id = hand_id
+
+
+def test_the_first_load_leaves_no_transaction_open(viewer, monkeypatch) -> None:
+    viewer._has_loaded_hand_query = False
+    monkeypatch.setattr(viewer, "isVisible", lambda: True)
+    monkeypatch.setattr(viewer, "loadHands", MagicMock(side_effect=RuntimeError))
+    with pytest.raises(RuntimeError):
+        viewer._load_first_hands()
+    viewer.filters.end_read_transaction.assert_called_once_with()
+
+
+def test_choosing_starting_hands_reads_the_list_again(viewer, monkeypatch) -> None:
+    from PySide6.QtWidgets import QDialog
+
+    chosen = {"AA"}
+    picker = MagicMock()
+    picker.return_value.exec.return_value = QDialog.DialogCode.Accepted
+    picker.return_value.selected_hands.side_effect = lambda: set(chosen)
+    monkeypatch.setattr("fpdb_3_legacy.GuiHandViewer.StartingHandPickerDialog", picker)
+    viewer.active_filters = MagicMock()
+    viewer._choose_starting_hands()
+    viewer._choose_starting_hands()  # the same hands: nothing to read
+    viewer.active_filters.fields.edited_in_a_window.assert_called_once_with()

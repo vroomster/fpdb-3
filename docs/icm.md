@@ -42,14 +42,14 @@ tournament you did not cash in usually have no structure until you enter one.
 
 The replayer says so where ICM would be: the *Tournament — ICM* section reads **Payouts
 needed**, tells why, and carries an **Enter the payouts…** button that opens the
-tournament's payouts dialog (the same as **Payouts...** below the table). The dialog
+tournament's payouts dialog. The dialog
 repeats the explanation. Enter the lobby's payouts, or apply a preset, while you review the
 hand: the structure is stored for the tournament, and every hand of it is priced from then
 on.
 
 ### Entering a structure
 
-The replayer's **Payouts...** button, on a stored tournament hand, opens the tournament's
+The **Enter the payouts…** button, on a stored tournament hand, opens the tournament's
 structure (`fpdb_3_legacy/tourney_payouts_dialog.py`). It shows the field, the prize pool,
 the structure in use and where it comes from. From there you can:
 

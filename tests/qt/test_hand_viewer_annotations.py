@@ -137,6 +137,7 @@ def test_the_star_moves_between_the_two_columns_and_never_shows_in_both(viewer) 
     hand_id = viewer.hand_ids[0]
     HandBookmarkRepository(viewer.db).mark(hand_id)
     viewer.reload_hands([hand_id])
+    viewer._set_column_visible("Flags", True)
 
     viewer._set_column_visible("Annotations", False)
 
@@ -224,7 +225,7 @@ def test_a_read_that_started_before_an_edit_never_overwrites_the_row(viewer, mon
     repo.create_tag("alice")
     repo.assign_tag(hand_id, "alice")
     viewer.reload_hands([hand_id])
-    viewer.view.selectRow(0)
+    viewer._select_hand_row(viewer.displayed_hand_ids()[0])
     stale = HandAnnotations(hand_id=hand_id, tags=(), has_note=True, review_status=REVIEW_REVIEWED)
 
     def read_started_before_the_edit(self, hand_ids):  # pylint: disable=unused-argument
@@ -273,7 +274,7 @@ def test_tagging_an_unmarked_hand_favorites_it_visibly(viewer) -> None:
     repo = HandBookmarkRepository(viewer.db)
     repo.create_tag("alice")
     viewer.reload_hands([hand_id])
-    viewer.view.selectRow(0)
+    viewer._select_hand_row(viewer.displayed_hand_ids()[0])
     assert _says(viewer, hand_id) == ""
 
     viewer._assign_tag_to_targets(_tag_id(viewer, "alice"), True)

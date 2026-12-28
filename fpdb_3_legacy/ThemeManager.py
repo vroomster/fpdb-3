@@ -74,6 +74,23 @@ THEME_COLOR_ROLES = (
     "graph_hands",
 )
 
+#: Further colours a theme may set, for a flat layout whose grounds are not tones of
+#: one window colour (Graphite and its color sets). A theme without them keeps the
+#: derived tones.
+SURFACE_COLOR_ROLES = (
+    "surface",
+    "surface_panel",
+    "sidebar",
+    "sidebar_panel",
+    "app_header",
+    "border",
+    "grid",
+    "selection",
+    "selection_text",
+    "felt",
+    "felt_rim",
+)
+
 
 class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' whole public API
     """Centralized theme manager for fpdb.
@@ -112,6 +129,9 @@ class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' wh
         "light_yellow.xml": "material_light",
         "thecrawler_dark.xml": "material_dark",
         "thecrawler_light.xml": "material_light",
+        "graphite.xml": "material_dark",
+        "graphite_felt.xml": "material_dark",
+        "graphite_ledger.xml": "material_light",
     }
 
     def __new__(cls):
@@ -278,7 +298,7 @@ class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' wh
         material_colors = self._material_stylesheet_colors()
         # The colours the theme itself sets beyond qt_material's, if any (#950).
         roles = self._active_theme_roles() if material_colors else {}
-        window = material_colors.get("window", window)
+        window = roles.get("surface", material_colors.get("window", window))
         base = roles.get("base", material_colors.get("base", base))
         text = material_colors.get("text", text)
         window_text = material_colors.get("window_text", window_text)
@@ -286,10 +306,10 @@ class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' wh
         highlight = material_colors.get("accent", highlight)
 
         dark = self._is_dark(window)
-        sidebar = self._tone(window, 84 if dark else 106)
-        sidebar_panel = self._tone(window, 96 if dark else 102)
-        app_header = self._tone(window, 88 if dark else 108)
-        surface_panel = self._tone(window, 80 if dark else 108)
+        sidebar = roles.get("sidebar", self._tone(window, 84 if dark else 106))
+        sidebar_panel = roles.get("sidebar_panel", self._tone(window, 96 if dark else 102))
+        app_header = roles.get("app_header", self._tone(window, 88 if dark else 108))
+        surface_panel = roles.get("surface_panel", self._tone(window, 80 if dark else 108))
         panel = roles.get("panel", self._tone(window, 112 if dark else 96))
         field = self._tone(base, 106 if dark else 102)
         # Derived colours made to read on what they are drawn over (#945): the
@@ -300,6 +320,11 @@ class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' wh
         table_header, table_header_hover, table_header_text = self._table_header_colors(roles, highlight, dark)
         if color_contrast.contrast_ratio(highlighted_text, highlight) < color_contrast.TEXT_MIN:
             highlighted_text = color_contrast.text_on(highlight)
+        # A quiet selection carries the ordinary ink; the accent carries its own.
+        selection = roles.get("selection", highlight)
+        selection_text = (
+            readable(roles.get("selection_text", text), selection) if "selection" in roles else highlighted_text
+        )
         muted_text = readable(
             roles.get("muted_text", self._tone(text, 74 if dark else 130)), (window, app_header, surface_panel, sidebar)
         )
@@ -317,7 +342,7 @@ class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' wh
             # Graph, stats and hands surfaces. They were a fixed #222b32, which
             # only matched dark_teal: grey on every other dark theme, and dark
             # under a light theme whose text and grid are dark too (#712).
-            "surface": self._tone(window, 84 if dark else 104),
+            "surface": roles.get("surface", self._tone(window, 84 if dark else 104)),
             "surface_panel": surface_panel,
             "panel": panel,
             "panel_alt": self._tone(window, 126 if dark else 92),
@@ -335,11 +360,15 @@ class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' wh
             "table_header": table_header,
             "table_header_hover": table_header_hover,
             "table_header_text": table_header_text,
-            "border": self._tone(window, 150 if dark else 82),
-            "grid": self._tone(window, 136 if dark else 88),
+            "border": roles.get("border", self._tone(window, 150 if dark else 82)),
+            "grid": roles.get("grid", self._tone(window, 136 if dark else 88)),
             "input": field,
             "input_hover": self._tone(base, 125 if dark else 96),
-            "selection": highlight,
+            "selection": selection,
+            "selection_text": selection_text,
+            # The card table is green under every theme: it is a table, not a surface.
+            "felt": roles.get("felt", "#1b5140" if dark else "#2c725b"),
+            "felt_rim": roles.get("felt_rim", "#0a1310" if dark else "#1d4a3b"),
             "selection_soft": self._tone(highlight, 78 if dark else 188),
             "tooltip": self._tone(window, 145 if dark else 92),
             "tooltip_border": self._tone(highlight, 118 if dark else 88),
@@ -410,7 +439,7 @@ class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' wh
         roles = {}
         for element in root.iter("color"):
             name, value = element.get("name"), (element.text or "").strip()
-            if name in THEME_COLOR_ROLES and re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+            if name in THEME_COLOR_ROLES + SURFACE_COLOR_ROLES and re.fullmatch(r"#[0-9a-fA-F]{6}", value):
                 roles[name] = value.lower()
         return roles
 
@@ -458,7 +487,290 @@ class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' wh
         """fpdb's polish over qt_material, at the application text size (#946)."""
         from fpdb_3_legacy import text_scale
 
-        return text_scale.scale_css(self._legacy_app_stylesheet())
+        layout = self._layout_stylesheet()
+        if "surface" in self._active_theme_roles():
+            layout += self._flat_stylesheet()
+        # Before the end mark, so removing the polish removes all of it.
+        polish = self._legacy_app_stylesheet().replace(FPDB_THEME_END, f"{layout}\n{FPDB_THEME_END}")
+        return text_scale.scale_css(polish)
+
+    def _layout_stylesheet(self) -> str:
+        """The main window's own parts: the navigation, a report's header row and its fields."""
+        c = self.get_legacy_palette()
+        return f"""
+            QFrame#navSidebar {{
+                background-color: {c["sidebar"]};
+                border: 0;
+                border-right: 1px solid {c["border"]};
+            }}
+            QScrollArea#navScroll, QWidget#navColumn, QWidget#navFoot {{
+                background-color: {c["sidebar"]};
+                border: 0;
+            }}
+            QLabel#navTitle {{
+                color: {c["window_text"]};
+                font-size: 17px;
+                font-weight: 700;
+                padding: 0 10px 6px 10px;
+            }}
+            QLabel#navHeading {{
+                color: {c["muted_text"]};
+                font-size: 12px;
+                padding: 14px 10px 4px 10px;
+            }}
+            QPushButton#navEntry, QPushButton#navEntry:flat {{
+                background-color: transparent;
+                color: {c["window_text"]};
+                border: 1px solid transparent;
+                border-radius: 6px;
+                font-size: 14px;
+                font-weight: 400;
+                text-align: left;
+                text-transform: none;
+                padding: 6px 10px;
+                height: 20px;
+            }}
+            QPushButton#navEntry:hover {{
+                background-color: {c["panel"]};
+            }}
+            QPushButton#navEntry:focus {{
+                border-color: {c["accent_indicator"]};
+            }}
+            QPushButton#navEntry[current="true"] {{
+                background-color: {c["selection"]};
+                color: {c["selection_text"]};
+                font-weight: 600;
+            }}
+            QLabel#pageTitle {{
+                color: {c["window_text"]};
+                font-size: 22px;
+                font-weight: 700;
+                padding-right: 12px;
+            }}
+            QLabel#sectionHeading {{
+                color: {c["window_text"]};
+                font-size: 14px;
+                font-weight: 600;
+            }}
+            QToolButton#filterField {{
+                background-color: transparent;
+                border: 1px solid {c["border"]};
+                border-radius: 6px;
+            }}
+            QToolButton#filterField:hover {{
+                background-color: {c["panel"]};
+            }}
+            QToolButton#filterField:focus {{
+                border-color: {c["accent_indicator"]};
+            }}
+            QLabel#filterFieldName {{
+                color: {c["muted_text"]};
+                font-size: 13px;
+            }}
+            QLabel#filterFieldValue {{
+                color: {c["window_text"]};
+                font-size: 13px;
+                font-weight: 600;
+            }}
+            QToolButton#filterMore, QToolButton#refreshButton {{
+                background-color: transparent;
+                color: {c["accent_text"]};
+                border: 1px solid transparent;
+                border-radius: 6px;
+                height: 18px;
+                padding: 5px 10px;
+                font-size: 13px;
+                font-weight: 600;
+            }}
+            QToolButton#refreshButton {{
+                color: {c["window_text"]};
+                border-color: {c["border"]};
+            }}
+            QToolButton#filterMore:hover, QToolButton#refreshButton:hover {{
+                background-color: {c["panel"]};
+            }}
+            QToolButton#filterMore:focus, QToolButton#refreshButton:focus {{
+                border-color: {c["accent_indicator"]};
+            }}
+            QFrame#handPreview {{
+                background-color: {c["sidebar_panel"]};
+                border: 1px solid {c["border"]};
+                border-radius: 8px;
+            }}
+            QScrollArea#handPreviewScroll, QWidget#handPreviewContent {{
+                background-color: transparent;
+                border: 0;
+            }}
+            QFrame#handPreview QLabel {{
+                font-size: 13px;
+            }}
+            QFrame#handPreview QLabel#sectionHeading {{
+                font-size: 14px;
+                font-weight: 700;
+            }}
+            QFrame#handPreview QLabel#handResult {{
+                font-size: 22px;
+                font-weight: 700;
+            }}
+            QFrame#actionLine {{
+                background-color: transparent;
+                border: 0;
+                border-radius: 4px;
+            }}
+            QFrame#actionLine:hover, QFrame#actionLine[current="true"] {{
+                background-color: {c["selection"]};
+            }}
+            QFrame#actionLine[current="true"] QLabel {{
+                color: {c["selection_text"]};
+            }}
+            QFrame#hairline {{
+                background-color: {c["border"]};
+                border: 0;
+            }}
+            QPushButton#quietButton {{
+                background-color: transparent;
+                color: {c["window_text"]};
+                border: 1px solid {c["border"]};
+                border-radius: 6px;
+                height: 20px;
+                padding: 5px 12px;
+                font-weight: 600;
+                text-transform: none;
+            }}
+            QPushButton#quietButton:hover {{
+                background-color: {c["selection"]};
+                color: {c["selection_text"]};
+            }}
+            QPushButton#quietButton:focus {{
+                border-color: {c["accent_indicator"]};
+            }}
+            QPushButton#quietButton:disabled {{
+                color: {c["muted_text"]};
+            }}
+            QFrame#filterPanelPopup {{
+                background-color: {c["sidebar"]};
+                border: 1px solid {c["border"]};
+            }}
+            QPushButton#primaryButton {{
+                background-color: {c["accent"]};
+                color: {c["highlighted_text"]};
+                border: 0;
+                border-radius: 6px;
+                height: 20px;
+                padding: 8px 20px;
+                font-weight: 600;
+                text-transform: none;
+            }}
+            QPushButton#primaryButton[compact="true"] {{
+                padding: 6px 16px;
+            }}
+            QPushButton#primaryButton:hover {{
+                background-color: {c["accent_hover"]};
+            }}
+        """
+
+    def _flat_stylesheet(self) -> str:
+        """Lines and boxes taken away, for the themes made for the flat layout."""
+        c = self.get_legacy_palette()
+        return f"""
+            QTabBar::tab {{
+                text-transform: none;
+                font-weight: 600;
+                padding: 8px 14px;
+            }}
+            QTabWidget::pane {{
+                border: 0;
+                border-top: 1px solid {c["border"]};
+                border-radius: 0;
+            }}
+            QTabWidget#screens::pane {{
+                border: 0;
+            }}
+            QTabWidget, QTabBar, QWidget#dashboardNumbers, QWidget#customTitleBar {{
+                background-color: {c["window"]};
+            }}
+            /* Which hands are listed: the tabs of the list, not four outlined buttons. */
+            QWidget#reviewStateBar QPushButton {{
+                background-color: transparent;
+                color: {c["muted_text"]};
+                border: 0;
+                border-bottom: 2px solid transparent;
+                border-radius: 0;
+                padding: 4px 12px;
+                font-weight: 600;
+            }}
+            QWidget#reviewStateBar QPushButton:hover {{
+                color: {c["window_text"]};
+            }}
+            QWidget#reviewStateBar QPushButton:focus {{
+                color: {c["window_text"]};
+                border-bottom-color: {c["border"]};
+            }}
+            QWidget#reviewStateBar QPushButton:checked {{
+                color: {c["window_text"]};
+                border-bottom-color: {c["accent_indicator"]};
+            }}
+            QWidget#handViewerQuickRows, QWidget#handViewerPagerRow, QWidget#handViewerAnnotationRow {{
+                background-color: {c["window"]};
+            }}
+            QPushButton {{
+                color: {c["window_text"]};
+                border: 1px solid {c["border"]};
+                border-radius: 6px;
+                text-transform: none;
+            }}
+            QPushButton:hover {{
+                background-color: {c["selection"]};
+                color: {c["selection_text"]};
+            }}
+            QPushButton:focus {{
+                border-color: {c["accent_indicator"]};
+            }}
+            QPushButton:disabled {{
+                color: {c["muted_text"]};
+                border-color: transparent;
+            }}
+            QPushButton:checked {{
+                background-color: {c["accent"]};
+                color: {c["highlighted_text"]};
+            }}
+            QSplitter::handle {{
+                background-color: {c["border"]};
+                image: none;
+            }}
+            QSplitter::handle:horizontal {{
+                width: 1px;
+            }}
+            QSplitter::handle:vertical {{
+                height: 1px;
+            }}
+            QSplitter#handsAndPreview::handle {{
+                background-color: transparent;
+                width: 12px;
+            }}
+            QPushButton#titleBarButton {{
+                color: {c["muted_text"]};
+                border-color: transparent;
+            }}
+            QHeaderView::section {{
+                border-right: 0;
+                border-bottom: 1px solid {c["border"]};
+                font-weight: 600;
+                text-transform: none;
+            }}
+            QTableView, QTableWidget, QTreeView, QTreeWidget {{
+                border: 0;
+                border-radius: 0;
+            }}
+            QFrame#graphSurface, QFrame#statsSurface, QFrame#handsSurface {{
+                border: 0;
+                border-radius: 0;
+            }}
+            QStatusBar {{
+                color: {c["muted_text"]};
+                font-weight: 400;
+            }}
+        """
 
     def _legacy_app_stylesheet(self) -> str:
         """Build fpdb-specific Qt polish on top of qt_material."""
@@ -699,7 +1011,7 @@ class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' wh
                 border: 1px solid {c["border"]};
                 border-radius: 6px;
                 selection-background-color: {c["selection"]};
-                selection-color: {c["highlighted_text"]};
+                selection-color: {c["selection_text"]};
             }}
             QFrame#graphSurface QTableView, QFrame#statsSurface QTableView, QFrame#handsSurface QTableView {{
                 background-color: {c["surface_panel"]};
@@ -721,9 +1033,9 @@ class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' wh
             }}
             QListView::item:selected, QListView::item:selected:focus {{
                 background-color: {c["selection"]};
-                color: {c["highlighted_text"]};
+                color: {c["selection_text"]};
                 selection-background-color: {c["selection"]};
-                selection-color: {c["highlighted_text"]};
+                selection-color: {c["selection_text"]};
             }}
             /* A list's check mark keeps one ground and one icon in every state: the
                accent does not show on the selection, nor does qt_material's inverted
@@ -761,9 +1073,9 @@ class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' wh
             QTableView::item:selected, QTableView::item:selected:focus,
             QTreeView::item:selected, QTreeView::item:selected:focus {{
                 background-color: {c["selection"]};
-                color: {c["highlighted_text"]};
+                color: {c["selection_text"]};
                 selection-background-color: {c["selection"]};
-                selection-color: {c["highlighted_text"]};
+                selection-color: {c["selection_text"]};
             }}
             /* The check boxes are drawn in the accent, which is the selection: there they
                keep the ground of a plain row, and the icon that shows on it. */
@@ -815,7 +1127,7 @@ class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' wh
                 padding: 4px 8px;
                 min-height: 28px;
                 selection-background-color: {c["selection"]};
-                selection-color: {c["highlighted_text"]};
+                selection-color: {c["selection_text"]};
             }}
             QComboBox QAbstractItemView {{
                 background-color: {c["input"]};
@@ -824,7 +1136,7 @@ class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' wh
                 border-radius: 5px;
                 padding: 4px;
                 selection-background-color: {c["selection"]};
-                selection-color: {c["highlighted_text"]};
+                selection-color: {c["selection_text"]};
                 outline: 0px;
             }}
             QComboBox QAbstractItemView::item {{
@@ -849,7 +1161,7 @@ class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' wh
             }}
             QMenuBar::item:selected, QMenu::item:selected {{
                 background-color: {c["selection"]};
-                color: {c["highlighted_text"]};
+                color: {c["selection_text"]};
             }}
             QScrollBar:vertical, QScrollBar:horizontal {{
                 background: {c["panel"]};

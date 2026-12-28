@@ -33,8 +33,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from PySide6.QtCore import QEvent, QPoint
-from PySide6.QtGui import QFontMetrics, QHelpEvent
+from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import QAbstractButton, QScrollArea
 
 from fpdb_3_legacy import i18n_compile
@@ -46,9 +45,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "hands" / "pokerstars"
 CASH_HAND = "holdem/cash_nl_6max.txt"
 FRENCH_PO = REPO_ROOT / "locale" / "fpdb-fr_FR.po"
-
-#: The rows this issue is about, by the objectName their scroll area carries.
-SCROLLING_ROWS = ("replayerPlaybackScroll", "replayerOptionsScroll")
 
 
 def _french_labels() -> dict[str, str]:
@@ -145,7 +141,7 @@ def test_half_screen_folds_the_inspector_and_restores_it(make_replayer) -> None:
     assert replayer.stateSlider.value() == state
 
 
-def test_long_hand_header_fits_and_keeps_its_full_text_on_the_canvas(make_replayer) -> None:
+def test_a_long_hand_title_is_elided_and_keeps_its_full_text(make_replayer) -> None:
     from PySide6.QtWidgets import QApplication
 
     replayer = make_replayer()
@@ -153,21 +149,12 @@ def test_long_hand_header_fits_and_keeps_its_full_text_on_the_canvas(make_replay
     QApplication.processEvents()
     replayer.info = "Fixed Limit 7 Card Stud Hi/Lo 1.0USD hand n° 7008 played on PokerStars.COM"
 
-    title, bounds, font, _color = replayer._header_lines(0)[0]
+    replayer._sync_header()
+    QApplication.processEvents()
 
-    assert QFontMetrics(font).horizontalAdvance(title) <= bounds.width()
-    assert replayer.canvas.toolTip().startswith(replayer.info)
-    assert "Player1:" in replayer.canvas.toolTip()
-    assert replayer.canvas.accessibleDescription() == replayer.canvas.toolTip()
-
-
-def test_long_hand_header_tooltip_is_not_swallowed_by_canvas(make_replayer) -> None:
-    replayer = make_replayer()
-    replayer.canvas.setToolTip("Full hand title and player stacks")
-    event = QHelpEvent(QEvent.Type.ToolTip, QPoint(10, 10), QPoint(10, 10))
-
-    assert replayer.canvas.event(event)
-    assert event.isAccepted()
+    assert replayer.title_label.toolTip() == replayer.info
+    assert replayer.title_label.geometry().right() <= replayer.width()
+    assert "Player1:" in replayer.canvas.accessibleDescription()
 
 
 def test_no_control_is_squeezed_with_the_french_labels(make_replayer) -> None:
@@ -196,7 +183,7 @@ def test_no_control_is_squeezed_where_the_full_rows_come_back(make_replayer, fre
     QApplication.processEvents()
     QApplication.processEvents()
 
-    assert replayer.showCards.isVisible() and not replayer.moreOptionsButton.isVisible()
+    assert replayer.speedButton.isVisible() and replayer.shareButton.isVisible()
     assert not _squeezed(replayer)
 
 
@@ -210,18 +197,14 @@ def test_compact_canvas_does_not_cover_playback_controls(make_replayer) -> None:
 
     canvas_bottom = replayer.canvas.mapTo(replayer, QPoint(0, replayer.canvas.height())).y()
     slider_top = replayer.stateSlider.mapTo(replayer, QPoint(0, 0)).y()
-    frame = replayer._frame_from_state(replayer.states[replayer._frame_on_screen()])
-    layout = replayer._canvas_layout(frame)
+    layout = replayer.canvas.replay_layout()
 
     assert replayer.size().width() == 640
     assert replayer.size().height() == 480
     assert canvas_bottom <= slider_top
     assert layout.table_rect.bottom() <= replayer.canvas.height()
-    for row_name in SCROLLING_ROWS:
-        row = replayer.findChild(QScrollArea, row_name)
-        assert row is not None
-        row_bottom = row.mapTo(replayer, QPoint(0, row.height())).y()
-        assert row_bottom <= replayer.height()
+    row = replayer.findChild(QScrollArea, "replayerStreetScroll")
+    assert row.mapTo(replayer, QPoint(0, row.height())).y() <= replayer.height()
 
 
 def test_compact_transport_fits_and_secondary_controls_work_from_overflow(make_replayer) -> None:
@@ -238,28 +221,20 @@ def test_compact_transport_fits_and_secondary_controls_work_from_overflow(make_r
     replayer._sync_hand_controls()
     assert replayer.prevHandButton.isVisible()
     assert replayer.nextHandButton.isVisible()
-    assert not replayer.autoPlayBox.isVisible()
-    for button in (
-        replayer.startButton,
-        replayer.prevButton,
-        replayer.playPauseButton,
-        replayer.nextButton,
-        replayer.endButton,
-    ):
+    assert not replayer.speedButton.isVisible()
+    for button in (replayer.prevButton, replayer.playPauseButton, replayer.nextButton):
         assert button.isVisible() and button.width() >= button.sizeHint().width(), button.text()
-    for name in SCROLLING_ROWS:
-        area = replayer.findChild(QScrollArea, name)
-        assert area is not None
-        assert not area.horizontalScrollBar().isVisible(), f"{name} still needs sideways scrolling"
 
-    actions = {action.text(): action for action in replayer.moreOptionsMenu.actions()}
+    actions = {action.text(): action for action in replayer.moreOptionsMenu.actions() if action.isVisible()}
+    assert {replayer.shareButton.text(), replayer.reviewButton.text()} <= set(actions)
     hide_cards = actions[replayer.showCards.text()]
     previous = replayer.showCards.isChecked()
     hide_cards.trigger()
     assert replayer.showCards.isChecked() != previous
-    actions[replayer.speedButtons[2.0].text()].trigger()
+    speeds = {action.text(): action for action in actions["Playback speed"].menu().actions()}
+    speeds["2x"].trigger()
     assert replayer.speed_multiplier == 2.0
-    assert replayer._compact_speed_actions[2.0].isChecked()
+    assert speeds["2x"].isChecked() and not speeds["1x"].isChecked()
 
 
 def test_overflow_profile_menu_follows_a_profile_chosen_by_the_hand(make_replayer) -> None:

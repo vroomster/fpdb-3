@@ -52,7 +52,7 @@ from typing import Any
 
 import interlocks
 from loggingFpdb import get_logger, setup_logging
-from PySide6.QtCore import QCoreApplication, QDate, QPoint, Qt
+from PySide6.QtCore import QCoreApplication, QDate, QPoint, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QIcon
 from PySide6.QtWidgets import (
     QApplication,
@@ -66,6 +66,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMenuBar,
     QMessageBox,
     QPushButton,
@@ -102,11 +103,13 @@ from fpdb_3_legacy import __version__ as PACKAGE_VERSION
 from fpdb_3_legacy.ConfigInitializer import ensure_config_initialized
 from fpdb_3_legacy.ConfigurationManager import ConfigurationManager
 from fpdb_3_legacy.Exceptions import FpdbError
+from fpdb_3_legacy.Filters import Filters
 from fpdb_3_legacy.GuiConfigObserver import GuiConfigObserver
 from fpdb_3_legacy.hud_options_panel import HudOptionsDialog
 from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.L10n import set_locale_translation
 from fpdb_3_legacy.main_thread_gc import install_main_thread_gc
+from fpdb_3_legacy.nav_sidebar import NavSidebar, entry_for_tab, report_for_tab
 from fpdb_3_legacy.ui_instrumentation import TabOpenProfiler, perf_level
 
 np = import_module("numpy")
@@ -274,8 +277,15 @@ class fpdb(QMainWindow):
         if new_page not in self.threads:
             self.threads.append(new_page)
 
+        # The bar above a report names the screen, as the tabs may not be on show.
+        entry = entry_for_tab(final_tab_name)
+        set_title = getattr(getattr(new_page, "active_filters", None), "set_title", None)
+        if entry is not None and callable(set_title):
+            set_title(_(entry.label))
+
         index = self.nb.addTab(new_page, final_tab_name)
         self.nb.setCurrentIndex(index)
+        self._update_navigation()
         # No timing line here: it duplicated the profiler's "add_tab" phase and
         # was logged at INFO, below the log file's floor.
 
@@ -384,8 +394,7 @@ class fpdb(QMainWindow):
             # Reload only when the write persisted: a failed save keeps the
             # edits in memory for a retry, and reloading the unchanged file
             # would discard them (#752).
-            if self.save_config():
-                self.reload_config()
+            self.save_and_reload_config()
 
     def dia_auto_note_rules(self, widget, data=None) -> None:
         """Open the automatic-note rule configuration dialog."""
@@ -498,8 +507,7 @@ class fpdb(QMainWindow):
             from fpdb_3_legacy import pt4hud
 
             summary = pt4hud.import_to_config(path, self.config)
-            if self.save_config():
-                self.reload_config()
+            self.save_and_reload_config()
         except Exception as e:
             log.exception("Failed to import .pt4hud")
             QMessageBox.critical(self, "Import failed", f"Could not import {path}:\n{e}")
@@ -738,8 +746,7 @@ class fpdb(QMainWindow):
                 pending_changes = config_manager.check_pending_changes(self.config)
                 config_manager._pending_changes = pending_changes
 
-            if self.save_config():
-                self.reload_config()
+            self.save_and_reload_config()
 
     def update_site_stats(self, checkboxes) -> None:
         """Update the statistics label."""
@@ -1464,8 +1471,7 @@ class fpdb(QMainWindow):
                 pending_changes = config_manager.check_pending_changes(self.config)
                 config_manager._pending_changes = pending_changes
 
-            if self.save_config():
-                self.reload_config()
+            self.save_and_reload_config()
 
     # The following methods are now managed by ModernSitePreferences
     # but are kept for compatibility with other part of code
@@ -1500,9 +1506,36 @@ class fpdb(QMainWindow):
             self.warning_box(f"Could not save the configuration to {self.config.file}:\n{e}")
             return False
 
-    def reload_config(self) -> None:
-        """Reloads the configuration with dynamic reload support."""
-        if len(self.nb_tab_names) == 1:
+    def _config_file_content(self) -> bytes | None:
+        try:
+            with open(self.config.file, "rb") as saved:
+                return saved.read()
+        except OSError:
+            return None
+
+    def save_and_reload_config(self) -> None:
+        """Save the preferences just edited and load them, leaving the screens alone if none changed."""
+        before = self._config_file_content()
+        if self.save_config():
+            after = self._config_file_content()
+            self.reload_config(unchanged=before is not None and before == after)
+
+    def reload_config(self, *, unchanged: bool = False) -> None:
+        """Reloads the configuration with dynamic reload support.
+
+        A report holds the settings it was opened with, so the open ones are closed and the
+        one on show is opened again on the new settings. An import screen stays as it is: it
+        may be running. Any other screen holds work of its own, and the reload waits.
+        With ``unchanged``, the file says what it said before: every screen stays.
+        """
+        index = self.nb.currentIndex()
+        shown = self.nb_tab_names[index] if 0 <= index < len(self.nb_tab_names) else ""
+        reports = [name for name in self.nb_tab_names if report_for_tab(name) is not None and not unchanged]
+        others = [name for name in self.nb_tab_names if name not in reports and not self._stays_open_on_reload(name)]
+        if unchanged or not others or len(self.nb_tab_names) == 1:
+            # The one on show last, so that no other report is shown, and loaded, in between.
+            for name in sorted(reports, key=lambda name: name == shown):
+                self.close_tab(self.nb_tab_names.index(name))
             # Try dynamic reloading via ConfigurationManager
             config_manager = ConfigurationManager()
 
@@ -1521,6 +1554,9 @@ class fpdb(QMainWindow):
                 for thread in self.threads:
                     if hasattr(thread, "config"):
                         thread.config = self.config
+
+                if shown in reports:
+                    self._show_screen(report_for_tab(shown))
 
                 if "No changes detected" in message:
                     self.info_box("Configuration", message)
@@ -1549,8 +1585,21 @@ class fpdb(QMainWindow):
                 sys.exit()
         else:
             self.warning_box(
-                "The updated preferences have not been loaded because windows are open. Restart fpdb to load them.",
+                "The updated preferences have not been loaded because windows are open. "
+                "Close them (File > Close Screen) and save the preferences again, or restart fpdb.",
             )
+
+    @staticmethod
+    def _stays_open_on_reload(name: str) -> bool:
+        """The import screens, which may be running, and the help, which has no settings."""
+        entry = entry_for_tab(name)
+        return name in ("Help", _("Help")) or (entry is not None and entry.tab in ("HUD", "Bulk Import"))
+
+    def close_current_screen(self, _widget=None, _data=None) -> None:
+        """Close the screen on show; the sidebar's screens have no close button while the tabs are hidden."""
+        index = self.nb.currentIndex()
+        if index >= 0:
+            self.close_tab(index)
 
     def process_close_messages(self) -> None:
         # check for close messages
@@ -1609,6 +1658,70 @@ class fpdb(QMainWindow):
         if title_bar is not None:
             title_bar.title.setText(WINDOW_TITLE)
             title_bar.title.setToolTip(BUILD.detail)
+
+    def _build_screens(self) -> QWidget:
+        """The navigation on the left and the open screens beside it."""
+        Filters.in_a_row = True  # a report's filters are fields above it, not a sidebar
+        self.nav_sidebar = NavSidebar()
+        self.nav_sidebar.entryRequested.connect(self._show_screen)
+        self.nav_sidebar.menuRequested.connect(self._show_all_menus)
+        body = QWidget()
+        row = QHBoxLayout(body)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.addWidget(self.nav_sidebar)
+        row.addWidget(self.nb, 1)
+        self._update_navigation()
+        return body
+
+    def _show_screen(self, entry) -> None:
+        """Show the screen of a navigation entry: the one already open, else a new one."""
+        for index, name in enumerate(self.nb_tab_names):
+            if entry_for_tab(name) is entry:
+                self.nb.setCurrentIndex(index)
+                return
+        getattr(self, entry.handler)(None)
+
+    def _open_first_screen(self) -> None:
+        """Open on the player's results; on the help page while there are none to show."""
+        try:
+            hands = self.db.getHandCount() if self.db is not None and self.db.is_connected() else 0
+        except Exception:  # noqa: BLE001 - a database without tables yet has no hands
+            log.debug("Could not count the hands for the first screen", exc_info=True)
+            hands = 0
+        finally:
+            if self.db is not None:
+                with contextlib.suppress(Exception):
+                    self.db.rollback()  # the count opened a transaction, on this connection for good
+        if hands:
+            self.tab_ring_player_stats(None)
+        else:
+            self.tab_main_help(None, None)
+
+    def _show_all_menus(self) -> None:
+        """Open every menu from the navigation's button: they have no bar of their own."""
+        popup = QMenu(self)
+        popup.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        for action in self.menuBar().actions():
+            popup.addAction(action)
+        button = self.nav_sidebar.menu_button
+        popup.popup(button.mapToGlobal(QPoint(0, -popup.sizeHint().height())))
+
+    def _update_navigation(self) -> None:
+        """Mark the screen on show, and keep the tabs for what the navigation cannot reach.
+
+        One screen per entry needs no tabs: the navigation says which one is open. A second
+        copy of a screen, or one opened from another (a session's hands, a study), has no
+        entry of its own, so the tabs come back while one is open.
+        """
+        if getattr(self, "nav_sidebar", None) is None:
+            return
+        index = self.nb.currentIndex()
+        names = getattr(self, "nb_tab_names", [])
+        current = names[index] if 0 <= index < len(names) else ""
+        self.nav_sidebar.set_current(entry_for_tab(current))
+        listed = [entry_for_tab(name) for name in names]
+        self.nb.tabBar().setVisible(len(names) > 1 and (None in listed or len(set(listed)) < len(listed)))
 
     def _add_title_and_menu_bars(self) -> None:
         """Stack the replacement title bar and the menu bar on the central layout.
@@ -1679,6 +1792,11 @@ class fpdb(QMainWindow):
                 if item.handler == "show_logger_dev_tool":
                     self.logger_dev_tool_action = action
                 menu.addAction(action)
+                if item.shortcut and sys.platform != "darwin":
+                    # A menu bar that is not on show takes no keys: the window does.
+                    self.addAction(action)
+        if sys.platform != "darwin":  # there the menus are the system's, not the window's
+            mb.hide()
 
     def _build_themes_submenu(self, parent_menu, title) -> None:
         """Create the Themes submenu under ``parent_menu`` and fill it."""
@@ -1712,10 +1830,21 @@ class fpdb(QMainWindow):
                 "light_pink.xml",
                 "light_red.xml",
             ]
+        from fpdb_3_legacy.looks import LOOKS, look_name
+
+        # The three color sets made for this layout come first, by name; the themes it
+        # had before stay available under them.
+        for look in LOOKS:
+            if look.theme in themes:
+                action = QAction(look_name(look.theme), self)
+                action.triggered.connect(partial(self.change_theme, look.theme))
+                menu.addAction(action)
+        others = menu.addMenu(_t("Other themes"))
         for theme in themes:
-            action = QAction(theme, self)
-            action.triggered.connect(partial(self.change_theme, theme))
-            menu.addAction(action)
+            if look_name(theme) is None:
+                action = QAction(theme, self)
+                action.triggered.connect(partial(self.change_theme, theme))
+                others.addAction(action)
         menu.addSeparator()
         menu.addAction(
             self.makeAction(_t("Create Custom Theme..."), self.show_theme_creator, tip=_t("Create a new custom theme")),
@@ -2232,6 +2361,7 @@ class fpdb(QMainWindow):
 
     def _tab_activated(self, index: int) -> None:
         """Load a tab that becomes visible stale: never loaded yet (#943), or after an import."""
+        self._update_navigation()
         if index < 0:
             return
         tab = self.nb.widget(index)
@@ -2759,6 +2889,7 @@ class fpdb(QMainWindow):
         item = self.nb.widget(index)
         self.nb.removeTab(index)
         self.nb_tab_names.pop(index)
+        self._update_navigation()
 
         with contextlib.suppress(ValueError):
             self.threads.remove(item)
@@ -2842,14 +2973,14 @@ class fpdb(QMainWindow):
         self.nb.setTabsClosable(True)
         self.nb.tabCloseRequested.connect(self.close_tab)
         self.nb.currentChanged.connect(self._tab_activated)
-        self.central_layout.addWidget(self.nb)
+        self.nb.setObjectName("screens")
+        self.nb.setDocumentMode(True)
+        self.central_layout.addWidget(self._build_screens())
         self.setCentralWidget(self.central_widget)
 
         self.createMenuBar()
 
         self.nb_tab_names: list[str] = []
-
-        self.tab_main_help(None, None)
 
         if options.minimized:
             self.showMinimized()
@@ -2898,9 +3029,10 @@ class fpdb(QMainWindow):
         if options.autoimport:
             self.tab_auto_import(None)
 
-        # After the event loop starts, so the window is up before any first-run question.
-        from PySide6.QtCore import QTimer
+        if not self.nb_tab_names:
+            self._open_first_screen()
 
+        # After the event loop starts, so the window is up before any first-run question.
         QTimer.singleShot(0, self._startup_update_check)
         # The menu was built before the configuration was read.
         self._sync_auto_backup_action()
@@ -2931,6 +3063,7 @@ class CustomTitleBar(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("customTitleBar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setAutoFillBackground(True)
         self.main_window = parent
 
@@ -3074,6 +3207,10 @@ if __name__ == "__main__":
 
         # Apply theme using ThemeManager to handle both built-in and custom themes
         theme_manager._apply_theme_to_application(saved_theme)
+        if not options.hidden and not options.minimized:
+            from fpdb_3_legacy.looks import ask_for_look
+
+            ask_for_look(config, theme_manager)
         me = fpdb()
 
         # Register main window with theme manager for future theme changes
