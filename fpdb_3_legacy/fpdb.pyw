@@ -542,7 +542,7 @@ class fpdb(QMainWindow):
         open_live_capture(self.config, self)
 
     def dia_convert_pt4hud(self, widget=None, data=None) -> None:
-        """Configure ▸ Convert PT4 HUD to .fpdbhud: a layout as a package, untranslated stats listed (#614)."""
+        """HUD ▸ Convert PT4 HUD to .fpdbhud: a layout as a package, untranslated stats listed (#614)."""
         from fpdb_3_legacy.pt4hud_dialogs import convert_to_package
 
         convert_to_package(self)
@@ -1023,6 +1023,9 @@ class fpdb(QMainWindow):
                     for t in self.threads:
                         if isinstance(t, GuiBulkImport.GuiBulkImport | GuiAutoImport.GuiAutoImport):
                             t.importer.database.resetCache()
+                        if isinstance(t, GuiAutoImport.GuiAutoImport):
+                            # The files read into the old tables are to be read again.
+                            t.importer.clearFileList()
                 else:
                     log.info("User cancelled recreating tables")
             finally:
@@ -1566,9 +1569,9 @@ class fpdb(QMainWindow):
 
     @staticmethod
     def _stays_open_on_reload(name: str) -> bool:
-        """The import screens, which may be running, and the help, which has no settings."""
+        """The import and HUD screens, which may be running, and the help, which has no settings."""
         entry = entry_for_tab(name)
-        return name in ("Help", _("Help")) or (entry is not None and entry.tab in ("HUD", "Bulk Import"))
+        return name in ("Help", _("Help")) or (entry is not None and entry.tab in ("HUD", "Auto Import", "Bulk Import"))
 
     def close_current_screen(self, _widget=None, _data=None) -> None:
         """Close the screen on show; the sidebar's screens have no close button while the tabs are hidden."""
@@ -2410,20 +2413,63 @@ class fpdb(QMainWindow):
         """Opens the auto import tab."""
         autostart = options.autoimport
         options.autoimport = False  # The command-line request is one-shot.
-        new_aimp_thread = self.open_tab(
-            "HUD",
-            lambda: GuiAutoImport.GuiAutoImport(self.settings, self.config, self.sql, self),
-            allow_multiple=False,
-        )
+        self.open_tab("Auto Import", self._auto_import, allow_multiple=False)
         if autostart:
-            if new_aimp_thread is None:
-                new_aimp_thread = self.nb.widget(self.nb_tab_names.index("HUD"))
+            auto_import = self._auto_import()
             # Use the same signal as a manual start. Setting the desired state
             # also leaves an already running importer alone.
-            new_aimp_thread.startButton.setChecked(True)
-            if new_aimp_thread.doAutoImportBool:
+            auto_import.startButton.setChecked(True)
+            if auto_import.doAutoImportBool:
                 # --autoimport has always meant a session with its HUD.
-                new_aimp_thread.hudButton.setChecked(True)
+                auto_import.hudButton.setChecked(True)
+
+    def tab_hud(self, widget, data=None) -> None:
+        """Opens the HUD's screen."""
+        self.open_tab("HUD", lambda: self._auto_import().hud_screen, allow_multiple=False)
+
+    def _auto_import(self):
+        """The object behind the Auto Import and HUD screens, whichever is opened first.
+
+        One object runs both: the hands it imports are what the HUD shows. It is
+        in ``threads`` from then on, also while only the HUD's screen is open.
+        """
+        for thread in self.threads:
+            if isinstance(thread, GuiAutoImport.GuiAutoImport):
+                return thread
+        auto_import = GuiAutoImport.GuiAutoImport(self.settings, self.config, self.sql, self)
+        self.threads.append(auto_import)
+        # Queued: the object must not go while it is still reporting the exit.
+        auto_import.hud_ended.connect(
+            lambda: self._release_auto_import(auto_import),
+            Qt.ConnectionType.QueuedConnection,
+        )
+        return auto_import
+
+    def _close_auto_import_or_hud(self, screen, auto_import) -> None:
+        """Stop what the closed screen runs, and leave the other of the two as it is."""
+        hud_closed = screen is auto_import.hud_screen
+        if hud_closed:
+            with contextlib.suppress(ValueError):
+                self.threads.remove(screen)
+        other_open = self.nb.indexOf(auto_import if hud_closed else auto_import.hud_screen) >= 0
+        if other_open or (not hud_closed and auto_import.hud_is_running()):
+            (auto_import.hudButton if hud_closed else auto_import.startButton).setChecked(False)
+            return
+        self._release_auto_import(auto_import, end_hud=True)
+
+    def _release_auto_import(self, auto_import, *, end_hud: bool = False) -> None:
+        """Let go of the object behind the two screens once neither is open and its HUD is gone, or is to go."""
+        if auto_import not in self.threads:
+            return
+        if self.nb.indexOf(auto_import) >= 0 or self.nb.indexOf(auto_import.hud_screen) >= 0:
+            return
+        if auto_import.hud_is_running() and not end_hud:
+            return
+        self.threads.remove(auto_import)
+        auto_import.shutdown_workers()
+        auto_import.close_owned_database()
+        auto_import.hud_screen.deleteLater()
+        auto_import.deleteLater()
 
     def tab_bulk_import(self, widget, data=None) -> None:
         """Opens a tab for bulk importing."""
@@ -2930,6 +2976,11 @@ class fpdb(QMainWindow):
         self.nb.removeTab(index)
         self.nb_tab_names.pop(index)
         self._update_navigation()
+
+        for thread in self.threads:
+            if isinstance(thread, GuiAutoImport.GuiAutoImport) and item in (thread, thread.hud_screen):
+                self._close_auto_import_or_hud(item, thread)
+                return
 
         with contextlib.suppress(ValueError):
             self.threads.remove(item)

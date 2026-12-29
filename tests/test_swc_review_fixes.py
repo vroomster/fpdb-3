@@ -2698,6 +2698,7 @@ def _finalize(gui) -> None:
     # earlier. Bound to the real method so these stubs exercise it rather than a
     # stand-in for it.
     gui._cancel_swc_attach = lambda: GuiAutoImport._cancel_swc_attach(gui)
+    gui._stop_swc_tailing = lambda: GuiAutoImport._stop_swc_tailing(gui)
     GuiAutoImport._finalize_auto_import_stop(gui)
 
 

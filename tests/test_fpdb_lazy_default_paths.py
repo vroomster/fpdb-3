@@ -17,6 +17,8 @@ from types import CodeType, FunctionType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
+from PySide6.QtCore import Qt
+
 SOURCE = Path(__file__).resolve().parents[1] / "fpdb_3_legacy" / "fpdb.pyw"
 TREE = ast.parse(SOURCE.read_text(encoding="utf-8"), filename=str(SOURCE))
 
@@ -62,7 +64,8 @@ def _tab_host(settings: dict[str, Any], config: Any) -> SimpleNamespace:
         page = build()
         if page is None:
             return None
-        window.threads.append(page)
+        if page not in window.threads:
+            window.threads.append(page)
         window.add_and_display_tab(page, name)
         return page
 
@@ -103,20 +106,16 @@ def test_bulk_import_resolves_default_paths_only_when_opened() -> None:
 
 def test_opening_auto_import_does_not_trigger_global_default_detection() -> None:
     """Auto Import performs enabled-site resolution later, after Start."""
-    widget = SimpleNamespace(startButton=object())
+    widget = SimpleNamespace(startButton=object(), hud_ended=MagicMock())
     constructor = MagicMock(return_value=widget)
-    tab_auto_import = _load_method(
-        "tab_auto_import",
-        {
-            "GuiAutoImport": SimpleNamespace(GuiAutoImport=constructor),
-            "options": SimpleNamespace(autoimport=False),
-        },
-    )
+    tab_auto_import = _load_method("tab_auto_import", {"options": SimpleNamespace(autoimport=False)})
+    auto_import = _load_method("_auto_import", {"GuiAutoImport": SimpleNamespace(GuiAutoImport=constructor), "Qt": Qt})
 
     settings = {"global_lock": object(), "db-host": "localhost"}
     config = MagicMock()
     config.get_default_paths.side_effect = AssertionError("opening the tab must remain passive")
     window = _tab_host(settings, config)
+    window._auto_import = lambda: auto_import(window)
 
     tab_auto_import(window, None)
 

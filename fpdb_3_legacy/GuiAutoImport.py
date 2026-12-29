@@ -43,6 +43,7 @@ from fpdb_3_legacy.config_import import MAX_IMPORT_INTERVAL, MIN_IMPORT_INTERVAL
 from fpdb_3_legacy.disabled_sites import is_site_import_only
 from fpdb_3_legacy.hud_diagnostics import session_id
 from fpdb_3_legacy.hud_quit import QUIT_REQUEST
+from fpdb_3_legacy.hud_screen import HudScreen
 from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.interlocks import (
     HUD_ALREADY_RUNNING_EXIT_CODE,
@@ -573,6 +574,8 @@ class SwCNativeTailingThread(QThread):
 
 class GuiAutoImport(QWidget):
     log_message = Signal(str, str)
+    #: The HUD process is gone, or did not start.
+    hud_ended = Signal()
 
     def __init__(self, settings, config, sql=None, parent=None, cli=False) -> None:
         if not cli:
@@ -704,11 +707,6 @@ class GuiAutoImport(QWidget):
         self.startButton.stateChanged.connect(self.startClicked)
         controlsLayout.addWidget(self.startButton)
 
-        self.hudButton = QCheckBox(_("Start HUD"))
-        self.hudButton.setToolTip(_("Show or hide the HUD without stopping Auto Import"))
-        self.hudButton.stateChanged.connect(self.hudClicked)
-        controlsLayout.addWidget(self.hudButton)
-
         # Add a progress indicator
         self.progressBar = QProgressBar()
         self.progressBar.setTextVisible(False)
@@ -728,10 +726,11 @@ class GuiAutoImport(QWidget):
         self.statusLabel.setProperty("class", "caption")
         mainLayout.addWidget(self.statusLabel)
 
-        self.hudStatusLabel = QLabel()
-        self.hudStatusLabel.setWordWrap(True)
-        self.hudStatusLabel.setProperty("class", "caption")
-        mainLayout.addWidget(self.hudStatusLabel)
+        # --- The HUD, on a screen of its own ---
+        self.hud_screen = HudScreen(self.parent)
+        self.hudButton = self.hud_screen.start_button
+        self.hudButton.stateChanged.connect(self.hudClicked)
+        self.hudStatusLabel = self.hud_screen.status_label
         self._update_hud_status()
 
         self.addText(_("Auto Import Ready.\n"), "info")
@@ -1070,21 +1069,7 @@ class GuiAutoImport(QWidget):
     def _finalize_auto_import_stop(self) -> None:
         """Release importer resources after no worker can still be using them."""
         self._stop_cleanup_pending = False
-        if self.swc_tailing_thread is not None:
-            self.swc_tailing_thread.stop()
-            # A poll can still be normalizing twenty thousand retained messages
-            # when this wait elapses, and the thread goes on running. Nothing it
-            # finds may reach the importer now: the global lock is released
-            # below, and an import from a thread the user has stopped writes to
-            # a database nothing is holding open for it. The signal goes first,
-            # so a late poll's hands are dropped rather than imported.
-            with suppress(RuntimeError, TypeError):
-                self.swc_tailing_thread.hand_imported.disconnect(self._on_swc_native_hand_imported)
-            self.swc_tailing_thread.wait(1000)
-            # Kept referenced while it drains; start_swc_native_capture will not
-            # adopt a thread that was told to stop, so a restart still gets one.
-            if not self.swc_tailing_thread.isRunning():
-                self.swc_tailing_thread = None
+        self._stop_swc_tailing()
         # Already done when Stop came from the button; repeated for the paths
         # that reach the finalizer without it.
         self._cancel_swc_attach()
@@ -1106,6 +1091,34 @@ class GuiAutoImport(QWidget):
         self.statusLabel.setText(_("Ready"))
         self.startButton.setEnabled(True)
         self._update_hud_status()
+
+    def _stop_swc_tailing(self) -> None:
+        """Take no more hands from the SwC capture, and give its thread a moment to end."""
+        if self.swc_tailing_thread is not None:
+            self.swc_tailing_thread.stop()
+            # A poll can still be normalizing twenty thousand retained messages
+            # when this wait elapses, and the thread goes on running. Nothing it
+            # finds may reach the importer now: the global lock is released
+            # below, and an import from a thread the user has stopped writes to
+            # a database nothing is holding open for it. The signal goes first,
+            # so a late poll's hands are dropped rather than imported.
+            with suppress(RuntimeError, TypeError):
+                self.swc_tailing_thread.hand_imported.disconnect(self._on_swc_native_hand_imported)
+            self.swc_tailing_thread.wait(1000)
+            # Kept referenced while it drains; start_swc_native_capture will not
+            # adopt a thread that was told to stop, so a restart still gets one.
+            if not self.swc_tailing_thread.isRunning():
+                self.swc_tailing_thread = None
+
+    def _let_go_of_swc_threads(self) -> None:
+        """Keep SwC threads that are still running when this widget goes: Qt aborts if they go with it."""
+        self._stop_swc_tailing()
+        for name in ("swc_tailing_thread", "swc_attach_thread"):
+            thread = getattr(self, name)
+            if thread is not None and thread.isRunning():
+                thread.setParent(None)
+                Importer.adopt_orphaned_import(thread, lambda: None)
+            setattr(self, name, None)
 
     def _swc_capture_wanted(self) -> bool:
         """Whether this configuration has any use for the SwC native capture.
@@ -1628,6 +1641,7 @@ class GuiAutoImport(QWidget):
             if self.pipe_to_hud is not None and self._hud_quit_asked_at is None:
                 # The poll below notices the exit, so the window stays usable.
                 self._ask_hud_to_quit()
+                self.hud_screen.show_problem("")
                 self.hudButton.setEnabled(False)
                 self._update_hud_status()
             return
@@ -1638,13 +1652,14 @@ class GuiAutoImport(QWidget):
         except Exception:
             error_msg = f"GuiAutoImport Error opening pipe: {traceback.format_exc()}"
             log.warning(error_msg)
-            self.addText(f"\n*** {error_msg}", "error")
+            self._report_hud_problem(f"\n*** {error_msg}", "error")
             self._hud_ended()
             return
         self._hud_timer = QTimer(self)
         self._hud_timer.timeout.connect(self._check_hud_process)
         self._hud_timer.start(HUD_POLL_MS)
         self.addText(_("\nHUD started."), "hud")
+        self.hud_screen.show_problem("")
         self._update_hud_status()
 
     def _start_hud_process(self) -> None:
@@ -1746,6 +1761,7 @@ class GuiAutoImport(QWidget):
             self.hudButton.setChecked(False)
         self.hudButton.setEnabled(True)
         self._update_hud_status()
+        self.hud_ended.emit()
 
     def _update_hud_status(self) -> None:
         """Say what the HUD is doing, above all when nothing feeds it, and import at the matching interval."""
@@ -1780,11 +1796,13 @@ class GuiAutoImport(QWidget):
                 return
             if self._hud_owns_lock():
                 self._hud_ready = True
+                if self._hud_late and not self.cli:
+                    self.hud_screen.show_problem("")
                 self.importer.setCallHud(True)
                 log.info("HUD process %s is running", process.pid)
             elif not self._hud_late and time.monotonic() - self._hud_launched_at > HUD_READY_WARNING_SECONDS:
                 self._hud_late = True
-                self.addText(
+                self._report_hud_problem(
                     _("\nThe HUD has not confirmed that it started, so it gets no hands yet. See HUD-log.txt."),
                     "warning",
                 )
@@ -1818,8 +1836,15 @@ class GuiAutoImport(QWidget):
         else:
             msg = f"HUD_main exited during startup with code {return_code}"
         log.error(msg)
-        self.addText(f"\n*** {msg}", "error")
+        self._report_hud_problem(f"\n*** {msg}", "error")
         self._hud_ended()
+
+    def _report_hud_problem(self, text: str, level: str) -> None:
+        """Log what went wrong with the HUD, and say it on the HUD's screen."""
+        self.addText(text, level)
+        if not self.cli:
+            # A traceback's last line says what happened; the log has the rest.
+            self.hud_screen.show_problem(text.strip().splitlines()[-1].removeprefix("*** "))
 
     def _reset_failed_start(self) -> None:
         """Restore the checkbox without running the stop handler for an unstarted session."""
@@ -1958,7 +1983,8 @@ class GuiAutoImport(QWidget):
         self._cancel_swc_attach()
         self.stop_hud()
         self._save_pending_intervals()
-        if not self.doAutoImportBool and self.importtimer is None:
+        self._let_go_of_swc_threads()
+        if not self.doAutoImportBool and self.importtimer is None and not self._stop_cleanup_pending:
             return
         self.doAutoImportBool = False
         if self.importtimer:
@@ -1971,6 +1997,7 @@ class GuiAutoImport(QWidget):
             # this tab blocks every later import until the application is
             # restarted (#347).
             log.warning("AutoImport tab closed while an import was still running; adopting it to clean up after.")
+            self._stop_cleanup_pending = False  # no longer this widget's to do
             Importer.adopt_orphaned_import(self.import_thread, self._detached_cleanup())
             return
         self._stop_cleanup_pending = False
@@ -2150,12 +2177,15 @@ def main(argv=None):
     settings["cl_options"] = ".".join(argv)
 
     if options.gui is True:
-        from PySide6.QtWidgets import QApplication, QMainWindow
+        from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget
 
         app = QApplication([])
         i = GuiAutoImport(settings, config, None, None)
         main_window = QMainWindow()
-        main_window.setCentralWidget(i)
+        screens = QTabWidget()
+        screens.addTab(i, _("Auto Import"))
+        screens.addTab(i.hud_screen, _("HUD"))
+        main_window.setCentralWidget(screens)
         main_window.show()
         app.aboutToQuit.connect(i.shutdown_workers)
         app.exec()

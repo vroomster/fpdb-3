@@ -88,7 +88,8 @@ def desktop(app, monkeypatch):
     ):
         yield window, options, launch
         for tab in window.threads:
-            tab.shutdown_workers()
+            if isinstance(tab, GuiAutoImport.GuiAutoImport):
+                tab.shutdown_workers()
         window.hide()
         window.deleteLater()
 
@@ -370,6 +371,7 @@ def test_hands_wait_until_the_launched_hud_owns_the_listener(desktop, monkeypatc
     tab._check_hud_process()
     tab.importer.setCallHud.assert_called_once_with(False)
     assert tab.textview.toPlainText().count("gets no hands yet") == 1
+    assert "gets no hands yet" in tab.hud_screen.problem_label.text()
 
     note["text"] = f"pid=2 session={GuiAutoImport.session_id()!r} role='hud'"
     tab._check_hud_process()
@@ -644,3 +646,185 @@ def test_a_reloaded_interval_is_used_at_once(desktop, monkeypatch, message):
     assert (tab.hudIntervalEntry.value(), tab.noHudIntervalEntry.value()) == (7, 70)
     assert tab.importtimer.interval() == 70_000
     assert not tab._unsaved_intervals
+
+
+def _shown(window) -> str:
+    return window.nb_tab_names[window.nb.currentIndex()]
+
+
+def test_the_hud_has_a_screen_of_its_own(desktop):
+    window, _options, launch = desktop
+    window.tab_hud(None)
+    tab = window.threads[0]
+    assert window.nb_tab_names == ["HUD"]
+    assert window.nb.currentWidget() is tab.hud_screen
+    assert tab.hud_screen.isAncestorOf(tab.hudButton)
+    tab.hudButton.setChecked(True)
+    launch.assert_called_once()
+
+    window.tab_auto_import(None)
+    assert window.nb.currentWidget() is tab, "both screens share one importer"
+    assert not tab.isAncestorOf(tab.hudButton)
+    window.tab_hud(None)
+    assert (window.nb_tab_names, _shown(window)) == (["HUD", "Auto Import"], "HUD")
+
+
+def test_closing_one_screen_leaves_the_other_running(desktop):
+    window, _options, _launch = desktop
+    window.tab_auto_import(None)
+    window.tab_hud(None)
+    tab = window.threads[0]
+    tab.startButton.setChecked(True)
+    tab.hudButton.setChecked(True)
+    process = tab.pipe_to_hud
+
+    window.close_tab(window.nb_tab_names.index("HUD"))
+    process.stdin.write.assert_called_once_with("quit\n")
+    process.poll.return_value = 0
+    tab._check_hud_process()
+    assert tab.doAutoImportBool
+
+    window.tab_hud(None)
+    tab.hudButton.setChecked(True)
+    window.close_tab(window.nb_tab_names.index("Auto Import"))
+    assert not tab.doAutoImportBool
+    assert tab.hud_is_running()
+    assert tab in window.threads, "still found when fpdb quits or the database is maintained"
+
+    process = tab.pipe_to_hud
+    window.close_tab(0)
+    process.wait.assert_called_once()
+    assert (window.threads, window.nb_tab_names) == ([], [])
+    tab.importer.close.assert_called_once()
+
+
+def test_closing_auto_import_keeps_a_hud_whose_screen_is_not_open(desktop):
+    window, options, _launch = desktop
+    options.autoimport = True
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    window.close_tab(0)
+    assert tab.hud_is_running()
+    assert not tab.doAutoImportBool
+    window.tab_hud(None)
+    assert window.nb.currentWidget() is tab.hud_screen
+
+
+@pytest.mark.parametrize("asked", [True, False], ids=["asked to quit", "closed on its own"])
+def test_the_importer_goes_once_its_screens_and_the_hud_are_gone(desktop, asked):
+    window, _options, _launch = desktop
+    window.tab_auto_import(None)
+    window.tab_hud(None)
+    tab = window.threads[0]
+    tab.hudButton.setChecked(True)
+    if asked:
+        window.close_tab(window.nb_tab_names.index("HUD"))
+        window.close_tab(0)
+    else:
+        # Both screens gone with the HUD running: as when --autoimport started it.
+        window.nb.removeTab(window.nb_tab_names.index("HUD"))
+        window.nb_tab_names.remove("HUD")
+        window.threads.remove(tab.hud_screen)
+        window.close_tab(0)
+    assert window.threads == [tab]
+    tab.importer.close.assert_not_called()
+
+    tab.pipe_to_hud.poll.return_value = 0
+    tab._check_hud_process()
+    QApplication.processEvents()
+    assert window.threads == []
+    tab.importer.close.assert_called_once()
+
+
+def test_closing_both_screens_during_a_slow_import_gives_the_lock_back(desktop, monkeypatch):
+    window, _options, _launch = desktop
+    window.tab_auto_import(None)
+    window.tab_hud(None)
+    tab = window.threads[0]
+    lock = window.settings["global_lock"]
+    tab.startButton.setChecked(True)
+    tab.import_thread = MagicMock()
+    tab.import_thread.isRunning.return_value = True
+    tab.import_thread.wait.return_value = False
+    capture = MagicMock()
+    capture.isRunning.return_value = True  # outlasts its wait too
+    tab.swc_tailing_thread = capture
+    adopted = []
+    monkeypatch.setattr(GuiAutoImport.Importer, "adopt_orphaned_import", lambda *args: adopted.append(args))
+
+    window.close_tab(window.nb_tab_names.index("Auto Import"))
+    assert tab._stop_cleanup_pending
+    window.close_tab(0)
+    lock.release.assert_not_called()
+    [(kept, _nothing), (thread, cleanup)] = adopted
+    assert kept is capture
+    capture.stop.assert_called_once()
+    capture.setParent.assert_called_once_with(None)
+    assert thread is tab.import_thread
+    tab.import_thread.isRunning.return_value = False
+    tab._wait_for_import_worker_stop()
+    lock.release.assert_not_called()
+    cleanup()
+    lock.release.assert_called_once()
+
+
+def test_the_hud_screen_says_why_the_hud_did_not_start(desktop):
+    window, _options, launch = desktop
+    working = launch.side_effect
+    launch.side_effect = OSError("HUD unavailable")
+    window.tab_hud(None)
+    tab = window.threads[0]
+    problem = tab.hud_screen.problem_label
+    tab.hudButton.setChecked(True)
+    assert problem.text() == "OSError: HUD unavailable"
+    assert not problem.isHidden()
+
+    launch.side_effect = working
+    tab.hudButton.setChecked(True)
+    assert problem.isHidden()
+
+
+def test_the_hud_screen_opens_the_hud_settings(desktop, monkeypatch):
+    from PySide6.QtWidgets import QPushButton
+
+    from fpdb_3_legacy.hud_screen import HUD_SETTINGS
+
+    window, _options, _launch = desktop
+    opened = []
+    for _label, handler in HUD_SETTINGS:
+        monkeypatch.setattr(window, handler, lambda _widget, name=handler: opened.append(name))
+    window.tab_hud(None)
+    for button in window.threads[0].hud_screen.findChildren(QPushButton):
+        button.click()
+    assert opened == [handler for _label, handler in HUD_SETTINGS]
+
+
+def test_stopping_a_slow_hud_clears_its_warning(desktop, monkeypatch):
+    window, _options, _launch = desktop
+    window.tab_hud(None)
+    tab = window.threads[0]
+    monkeypatch.setattr(GuiAutoImport, "read_lock_owner", lambda *_a: None)
+    monkeypatch.setattr(GuiAutoImport, "HUD_READY_WARNING_SECONDS", -1)
+    tab.hudButton.setChecked(True)
+    tab._check_hud_process()
+    assert not tab.hud_screen.problem_label.isHidden()
+    tab.hudButton.setChecked(False)
+    assert tab.hud_screen.problem_label.isHidden()
+
+
+def test_recreated_tables_get_the_histories_again(desktop, monkeypatch):
+    window, _options, _launch = desktop
+    window.tab_auto_import(None)
+    window.tab_hud(None)
+    tab = window.threads[0]
+    window.close_tab(window.nb_tab_names.index("Auto Import"))
+    names = window.dia_recreate_tables.__func__.__globals__
+    box = MagicMock()
+    box.return_value.exec.return_value = box.Yes
+    monkeypatch.setitem(names, "QMessageBox", box)
+    window.obtain_global_lock = MagicMock(return_value=True)
+    window.release_global_lock = MagicMock()
+    window.db = MagicMock()
+    window.dia_recreate_tables(None)
+    window.db.recreate_tables.assert_called_once()
+    tab.importer.clearFileList.assert_called_once()
