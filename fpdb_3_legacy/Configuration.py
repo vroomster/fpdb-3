@@ -1425,6 +1425,11 @@ class Config(
     def get_default_paths(self, site=None):
         if site is None:
             site = self.getDefaultSite()
+        if site is None:  # every room is off; a folder can still be chosen by hand
+            return {
+                "hud-defaultPath": MISSING_DEFAULT_PATH,
+                "bulkImport-defaultPath": self.imp.hhBulkPath or MISSING_DEFAULT_PATH,
+            }
         paths = {}
         try:
             path = os.path.expanduser(self.supported_sites[site].HH_path)

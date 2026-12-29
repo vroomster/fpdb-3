@@ -90,6 +90,8 @@ def test_the_whole_guide(qtbot, config, folder, monkeypatch) -> None:
         guide.cards.cards["graphite_felt.xml"].click()
         assert (themes.theme, themes.saved) == ("graphite_felt.xml", "dark_teal.xml")
         guide.next_button.click()
+        guide.next_button.click()  # nothing yet: the rooms are still being looked for
+        assert guide.pages.currentWidget() is guide.rooms_page
         qtbot.waitUntil(lambda: "WinningPoker" in guide.rows)
         guide.next_button.click()
         assert guide.next_button.text() == "Finish"
@@ -214,6 +216,45 @@ def test_every_configured_folder_is_imported_once(qtbot) -> None:
     tab.import_configured_folders()
     assert picked == ["A", "B"]
     assert tab.importDir.text() == ""
+
+
+def test_dismissing_a_forced_guide_keeps_the_theme(qtbot, config, monkeypatch) -> None:
+    config.set_look_chosen()
+    monkeypatch.setattr(SetupGuide, "exec", lambda guide: (qtbot.addWidget(guide), 0)[1])
+    themes = _Themes()
+    assert not run_first_setup(config, themes, force=True)
+    assert (themes.theme, themes.saved) == ("dark_teal.xml", "dark_teal.xml")
+    assert _reread(config).is_setup_done()
+
+
+@pytest.mark.parametrize(
+    ("saved", "before", "typed", "summaries"),
+    [
+        (True, "/summaries", "/hands/", "/summaries"),
+        (True, "/summaries", "/other", "/summaries"),  # a folder of its own, not shown in the guide
+        (True, "/hands", "/other", "/other"),
+        (False, "/summaries", "/hands/", "/summaries"),
+        (False, "/summaries", "/other", "/other"),
+        (False, "", "/hands", "/hands"),
+    ],
+)
+def test_which_summary_folder_a_room_gets(qtbot, saved, before, typed, summaries) -> None:
+    row = first_run_setup._RoomRow(Room("Winamax", "me", "/hands", before), saved=saved)
+    qtbot.addWidget(row)
+    row.folder.setText(typed)
+    assert row.room().ts_path == summaries
+
+
+def test_a_folder_in_the_home_is_saved_in_full(qtbot) -> None:
+    row = first_run_setup._RoomRow(Room("Winamax", "me", "~/hands"))
+    qtbot.addWidget(row)
+    assert row.room().hh_path == str(Path("~/hands").expanduser())
+
+
+def test_with_every_room_off_there_is_no_default_folder(config) -> None:
+    for site in config.supported_sites.values():
+        site.enabled = False
+    assert config.get_default_paths()["hud-defaultPath"] == Configuration.MISSING_DEFAULT_PATH
 
 
 def test_the_old_message_is_gone() -> None:

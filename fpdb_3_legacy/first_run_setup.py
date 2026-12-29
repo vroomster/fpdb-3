@@ -36,7 +36,7 @@ from fpdb_3_legacy.DetectInstalledSites import DetectInstalledSites, network_for
 from fpdb_3_legacy.disabled_sites import is_site_disabled
 from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.loggingFpdb import get_logger
-from fpdb_3_legacy.looks import DEFAULT_LOOK, LOOKS, LookCards
+from fpdb_3_legacy.looks import DEFAULT_LOOK, LOOKS, LookCards, needs_look_choice
 
 __all__ = ["Room", "SetupGuide", "apply_setup", "find_rooms", "needs_setup", "room_label", "run_first_setup"]
 
@@ -109,13 +109,19 @@ def find_rooms(config: Any) -> list[Room]:
     return list(found.values())
 
 
+def _same_folder(one: str, other: str) -> bool:
+    return bool(one and other) and os.path.normcase(os.path.normpath(one)) == os.path.normcase(os.path.normpath(other))
+
+
 class _RoomRow(QFrame):
     """One room: whether to use it, the player's name there, and its hand history folder."""
 
-    def __init__(self, room: Room, parent: QWidget | None = None) -> None:
+    def __init__(self, room: Room, *, saved: bool = False, parent: QWidget | None = None) -> None:
+        """``saved``: the room comes from the settings, not from this guide."""
         super().__init__(parent)
         self.site = room.site
-        self._found = room
+        self._before = room
+        self._saved = saved
         grid = QGridLayout(self)
         grid.setContentsMargins(12, 8, 12, 12)
         grid.setColumnStretch(1, 1)
@@ -164,10 +170,16 @@ class _RoomRow(QFrame):
 
     def room(self) -> Room:
         """The room as it is filled in now."""
-        folder = self.folder.text().strip()
-        # The summaries found belong to the folder found: with another one, look beside the hands.
-        summaries = self._found.ts_path if folder == self._found.hh_path else ""
-        return Room(self.site, self.name.text().strip(), folder, summaries or folder)
+        folder = os.path.expanduser(self.folder.text().strip())
+        before = self._before
+        own_summaries = self._saved and before.ts_path and not _same_folder(before.ts_path, before.hh_path)
+        if own_summaries or (self._saved and _same_folder(folder, before.hh_path)):
+            summaries = before.ts_path  # the player's setting, which this guide does not show
+        elif _same_folder(folder, before.hh_path):
+            summaries = before.ts_path or folder
+        else:
+            summaries = folder  # what was found belongs to the folder found
+        return Room(self.site, self.name.text().strip(), folder, summaries)
 
 
 class SetupGuide(QDialog):
@@ -179,7 +191,7 @@ class SetupGuide(QDialog):
         self.config = config
         self.cards: LookCards | None = None
         self.rows: dict[str, _RoomRow] = {}
-        self._searched = False
+        self._search_started = self._search_done = False
         self.setWindowTitle(_("Set up FPDB"))
         self.resize(880, 600)
         layout = QVBoxLayout(self)
@@ -198,7 +210,7 @@ class SetupGuide(QDialog):
         layout.addLayout(self._buttons())
         for site in config.supported_sites.values():
             if site.enabled and _is_set_up(site):
-                self._add_row(Room(site.site_name, site.screen_name, site.HH_path, site.TS_path))
+                self._add_row(Room(site.site_name, site.screen_name, site.HH_path, site.TS_path), saved=True)
         self._show_page(0)
 
     # -- the steps
@@ -341,10 +353,13 @@ class SetupGuide(QDialog):
         self.next_button.setText(_("Finish") if last else _("Next"))
         if last:
             self._sum_up()
-        if self.pages.currentWidget() is self.rooms_page and not self._searched:
-            self._searched = True
+        on_rooms = self.pages.currentWidget() is self.rooms_page
+        if on_rooms and not self._search_started:
+            self._search_started = True
             # After the page is drawn: looking through the disk can take a moment.
             QTimer.singleShot(50, self._search)
+        # Not past the rooms before those found are there to be checked.
+        self.next_button.setEnabled(not on_rooms or self._search_done)
         self.next_button.setFocus()
 
     def _next(self) -> None:
@@ -392,9 +407,13 @@ class SetupGuide(QDialog):
             self.search_label.setText(_("No other poker room was found on this computer."))
         else:
             self.search_label.setText(_("No poker room was found on this computer. Pick yours below and add it."))
+        self._search_done = True
+        self.next_button.setEnabled(True)
+        if self.focusWidget() is None:
+            self.next_button.setFocus()
 
-    def _add_row(self, room: Room) -> _RoomRow:
-        row = _RoomRow(room)
+    def _add_row(self, room: Room, *, saved: bool = False) -> _RoomRow:
+        row = _RoomRow(room, saved=saved)
         self.rows[room.site] = row
         self.rows_layout.insertWidget(self.rows_layout.count() - 1, row)
         index = self.room_list.findData(room.site)
@@ -413,6 +432,10 @@ class SetupGuide(QDialog):
     def rooms(self) -> list[Room]:
         """The rooms to use, as filled in."""
         return [row.room() for row in self.rows.values() if row.use.isChecked()]
+
+    def wants_import(self) -> bool:
+        """Whether the player asked to import now, and there is a room to import from."""
+        return bool(self.rooms()) and self.import_now.isChecked()
 
 
 def apply_setup(config: Any, guide: SetupGuide) -> None:
@@ -434,8 +457,9 @@ def apply_setup(config: Any, guide: SetupGuide) -> None:
 def run_first_setup(config: Any, theme_manager: Any, *, force: bool = False) -> bool:
     """Take a new player through the setup. True when they asked to import their hands now.
 
-    ``force`` (``--initialrun``) opens it whatever the configuration says. The look on
-    show is kept however the guide is left, so nothing is asked again at the next start.
+    ``force`` (``--initialrun``) opens it whatever the configuration says. A new player
+    keeps the look on show however they leave the guide, so nothing is asked again at the
+    next start; one who had chosen a look keeps that one unless they finish.
     """
     if not force and not needs_setup(config):
         return False
@@ -444,6 +468,14 @@ def run_first_setup(config: Any, theme_manager: Any, *, force: bool = False) -> 
         theme_manager.set_qt_material_theme(DEFAULT_LOOK, save=False)
     guide = SetupGuide(config, theme_manager)
     finished = guide.exec() == QDialog.DialogCode.Accepted
+    if not finished and not needs_look_choice(config):
+        theme_manager.set_qt_material_theme(current, save=False)
+        if not config.is_setup_done():
+            try:
+                config.set_setup_done()
+            except OSError:
+                log.exception("Could not save that the setup guide was shown")
+        return False
     # First: saving a theme reads the file again, and would drop what was not saved yet.
     theme_manager.set_qt_material_theme(theme_manager.get_qt_material_theme(), save=True)
     try:
@@ -458,4 +490,4 @@ def run_first_setup(config: Any, theme_manager: Any, *, force: bool = False) -> 
             None, _("Set up FPDB"), _("Your settings could not be saved:\n{reason}").format(reason=error)
         )
         return False
-    return bool(guide.rooms()) and guide.import_now.isChecked()
+    return guide.wants_import()

@@ -605,6 +605,10 @@ def _check_look_chosen(config: Config) -> None:
     assert config.is_look_chosen()
 
 
+def _check_setup_done(config: Config) -> None:
+    assert config.is_setup_done()
+
+
 TABLE_LAYOUT = {"order": ["Net", "Date"], "widths": {"Net": 90}}
 
 
@@ -758,6 +762,12 @@ EDITS = (
         "set_look_chosen",
         lambda config: config.set_look_chosen(),
         _check_look_chosen,
+        {"general": None},
+    ),
+    Edit(
+        "set_setup_done",
+        lambda config: config.set_setup_done(),
+        _check_setup_done,
         {"general": None},
     ),
 )

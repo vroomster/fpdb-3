@@ -827,3 +827,13 @@ def test_recreated_tables_get_the_histories_again(desktop, monkeypatch):
     window.dia_recreate_tables(None)
     window.db.recreate_tables.assert_called_once()
     tab.importer.clearFileList.assert_called_once()
+
+
+def test_refreshing_the_settings_stays_on_the_database_in_use(desktop):
+    window, _options, _launch = desktop
+    window.config = MagicMock(db_selected="chosen", supported_databases={"chosen": 1, "default": 2})
+    window.config.reload.side_effect = lambda: setattr(window.config, "db_selected", "default") or True
+    assert window._refresh_config("chosen")
+    assert window.config.db_selected == "chosen"
+    window.config.reload.side_effect = lambda: False
+    assert not window._refresh_config("chosen")

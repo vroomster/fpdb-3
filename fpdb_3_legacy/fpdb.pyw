@@ -1397,12 +1397,16 @@ class fpdb(QMainWindow):
         """Configure > Setup Guide: the first start's steps again, from the poker rooms on."""
         from fpdb_3_legacy.first_run_setup import SetupGuide, apply_setup
 
+        database = self.config.db_selected
+        # The theme menu and others save through objects of their own: start from the file.
+        if not self._refresh_config(database):
+            self.warning_box(f"Could not read the configuration in {self.config.file}")
+            return
         guide = SetupGuide(self.config, parent=self)
         guide.later_button.setText(_("Cancel"))
         guide.import_now.setChecked(False)
         if not guide.exec():
             return
-        import_now = bool(guide.rooms()) and guide.import_now.isChecked()
         try:
             apply_setup(self.config, guide)
         except OSError as error:
@@ -1410,9 +1414,23 @@ class fpdb(QMainWindow):
             self.warning_box(f"Could not save the configuration to {self.config.file}:\n{error}")
             return
         self.reload_config()
-        if import_now:
-            self.config.reload()  # also when a screen with work of its own put the reload off
+        # Also when a screen with work of its own put the reload off.
+        if self._refresh_config(database) and guide.wants_import():
             self.import_configured_folders()
+
+    def _refresh_config(self, database: str | None) -> bool:
+        """Read the settings file into the configuration in use, which stays on ``database``.
+
+        A reload goes to the file's default database, and the window may be on another (-d).
+        """
+        for thread in self.threads:
+            if isinstance(thread, GuiAutoImport.GuiAutoImport):
+                thread._save_pending_intervals()
+        if self.config.reload() is False:
+            return False
+        if database in self.config.supported_databases:
+            self.config.db_selected = database
+        return True
 
     def import_configured_folders(self) -> None:
         """Open Bulk Import and start it on the folders of every room set up."""

@@ -192,6 +192,11 @@ class GuiBulkImport(QWidget):
             self.import_thread.start()
         else:
             log.warning("bulk import aborted - global lock not available")
+            QMessageBox.information(
+                self,
+                _("Bulk Import"),
+                _("Auto Import or other database work is running. Stop it, then click Bulk Import here."),
+            )
 
     def on_progress_started(self, total: int) -> None:
         """Initialize and show progress dialog on the main thread."""
@@ -546,7 +551,7 @@ class GuiBulkImport(QWidget):
         seen: set[str] = set()
         for i in range(root.childCount()):
             item = root.child(i)
-            folder = os.path.normcase(os.path.normpath(item.text(1)))
+            folder = os.path.normcase(os.path.normpath(os.path.expanduser(item.text(1))))
             item.setSelected(folder not in seen)
             seen.add(folder)
         self.importDir.clear()  # one of the folders above, by default
