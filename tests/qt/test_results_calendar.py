@@ -257,6 +257,7 @@ def _loadable_filters() -> MagicMock:
     filters.getSeats.return_value = None
     filters.day_start = 0.0
     filters.display = {"Games": True}
+    filters.in_usd.side_effect = lambda query: query
     return filters
 
 

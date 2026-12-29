@@ -16,6 +16,7 @@ import itertools
 import sys
 import time
 import unicodedata
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from functools import partial
@@ -46,9 +47,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fpdb_3_legacy import SQL, Card, Configuration, Database
+from fpdb_3_legacy import SQL, Card, Configuration, Database, usd_conversion
 from fpdb_3_legacy import date_presets as dp
 from fpdb_3_legacy.active_filter_bar import ActiveFilterBar
+from fpdb_3_legacy.btc_price_updater import shared_updater
+from fpdb_3_legacy.config_sites import HeroProfile
 from fpdb_3_legacy.filter_checkbox_mirror import CheckboxMirror
 from fpdb_3_legacy.filter_chips import Chip, period_chip, range_chip, selection_chip
 from fpdb_3_legacy.filter_density import metrics_for
@@ -73,6 +76,9 @@ if __name__ == "__main__":
 log = get_logger("filter")
 
 # Constants for UI thresholds
+#: The hero list's data for the combined view of every room: a kind of its own, since a
+#: configured profile may have any name.
+ALL_ROOMS = ("all_rooms",)
 # What a room's settings hold until the player types a name there.
 _PLACEHOLDER_SCREEN_NAMES = frozenset({"YOUR SCREEN NAME HERE", "YOUR_SCREEN_NAME"})
 MIN_ITEMS_FOR_CONTROLS = 2  # Minimum number of items to show control buttons
@@ -316,6 +322,23 @@ class PresetOutcome:
     unavailable: dict[str, list[str]] = field(default_factory=dict)  # saved values no longer offered
 
 
+@dataclass(frozen=True)
+class _ChipLoad:
+    """The SwC chips one load read: their days, and the dollars per chip it had for them."""
+
+    days: frozenset[str]
+    rates: dict[str, float]
+    undated: bool = False
+
+    def note(self, *, downloading: bool) -> str:
+        """The line above the results that says how the chips are shown."""
+        if len(self.rates) < len(self.days) and downloading:
+            return _("Downloading bitcoin prices to convert SwC chips…")
+        if len(self.rates) < len(self.days) or self.undated:
+            return _("Some SwC chips are not in USD: no bitcoin price for their day")
+        return _("SwC chips in USD at each day's bitcoin price")
+
+
 class Filters(QWidget):
     """Main filtering widget for FPDB data analysis.
 
@@ -405,6 +428,11 @@ class Filters(QWidget):
         self.conf = db.config
         self.display = display
         self.heroList: Any = None
+        self.all_rooms: HeroProfile | None = None  # the hero of every room as one, when there are several
+        self._usd_note = ""  # how the load in progress reads SwC chips; empty when it has none to convert
+        self._usd_load: _ChipLoad | None = None
+        self._watching_prices = False
+        self._load_players: tuple[list[str], int] = ([], 0)
         self.cbSites: dict[str, QCheckBox] = {}
         self.cbGames: dict[str, QCheckBox] = {}
         self.cbLimits: dict[str, QCheckBox] = {}
@@ -1223,9 +1251,15 @@ class Filters(QWidget):
             state, hero, hero_data = prepared
             window = self._state_window(state)
         request = self.controller.apply(state=state, hero=hero, window=window, hero_data=hero_data)
+        self._usd_note, self._usd_load = "", None  # set again by the load, if it reads chips
+        self._load_players = self._players_read()
         self.last_request = request
         self._load_chips = (request.generation, tuple(self.describe_population(state, hero)))
         return request
+
+    def _players_read(self) -> tuple[list[str], int]:
+        """Whose hands the report reads, and from how many: what the captured state leaves out."""
+        return self.getGroups(), self.getNumHands()
 
     def _state_window(self, state: FilterState) -> tuple[str, str] | None:
         """The date window the population ``state`` covers, its relative preset read now.
@@ -1292,6 +1326,8 @@ class Filters(QWidget):
             return False
         frozen = self._load_chips
         self._applied_chips = frozen[1] if frozen is not None and frozen[0] == request.generation else ()
+        if self._usd_note:
+            self._applied_chips += (Chip("usd", self._usd_note, removable=False),)
         self.appliedChanged.emit()
         return True
 
@@ -1761,7 +1797,7 @@ class Filters(QWidget):
         via :meth:`get_selected_hero_profile`).
         """
         data, _text = self._hero_selection()
-        if isinstance(data, tuple) and data and data[0] == "profile":
+        if isinstance(data, tuple) and data and data[0] in ("profile", ALL_ROOMS[0]):
             return {}
         if isinstance(data, tuple) and data and data[0] == "site":
             site = data[1]
@@ -1782,12 +1818,101 @@ class Filters(QWidget):
 
     def get_selected_hero_profile(self):
         """Return the selected multiroom :class:`HeroProfile`, or ``None``."""
-        data, _text = self._hero_selection()
+        return self._profile_of(self._hero_selection()[0])
+
+    def _profile_of(self, data: Any):
+        """The multiroom profile a hero item's data stands for, or ``None``."""
+        if data == ALL_ROOMS:
+            return self.all_rooms
         if isinstance(data, tuple) and data and data[0] == "profile":
             getter = getattr(self.conf, "get_hero_profiles", None)
             if callable(getter):
                 return getter().get(data[1])
         return None
+
+    # -- SwC chips in dollars, when several rooms are read as one ----------
+
+    def _chip_days(self, conditions: str = "") -> set[str]:
+        """The UTC days of the SwC cash hands this load reads; ``conditions`` are the report's own.
+
+        The number of seats is left out: the curve and the sessions do not filter on it.
+        """
+        currencies = self.getCurrencies() if self.display.get("Currencies") else [usd_conversion.SWC_CURRENCY]
+        if usd_conversion.SWC_CURRENCY not in currencies:
+            return set()
+        start, end = self.getDates()
+        clauses = [f"AND h.startTime >= '{start}' AND h.startTime <= '{end}'", conditions]
+        if "allplayers" not in self.getGroups():
+            players = ", ".join(str(int(pid)) for _site, pid in self.get_selected_players())
+            clauses.append(f"AND hp.playerId IN ({players})" if players else "AND 1=0")
+        if self.display.get("Limits"):
+            clauses.append(self.get_limits_where_clause(self.getLimits()))
+        if self.display.get("Games"):
+            games = ", ".join(f"'{game}'" for game in self.getGames())
+            clauses.append(f"AND gt.category IN ({games})" if games else "AND 1=0")
+        self.db_cursor.execute(usd_conversion.chip_days_query(self.db.backend, " ".join(clauses)))
+        days = {str(row[0]) for row in self.db_cursor.fetchall()}
+        self.end_read_transaction()
+        return days
+
+    def chip_rates(
+        self, days: Collection[str] | None = None, *, undated: bool = False, conditions: str = ""
+    ) -> dict[str, float]:
+        """Dollars per SwC chip for each day, or ``{}`` when the selection is a single room.
+
+        ``days`` are the UTC days to price; those of the SwC cash hands the filters select
+        when not given. ``undated`` says some chips have no day at all. Prices that are
+        missing are downloaded in the background, and the report loads again when they
+        arrive: until then those hands stay in chips.
+        """
+        if self.get_selected_hero_profile() is None:
+            return {}
+        days = self._chip_days(conditions) if days is None else set(days)
+        if not days and not undated:
+            return {}
+        updater = shared_updater()
+        if not self._watching_prices:
+            updater.updated.connect(self._prices_updated)
+            self._watching_prices = True
+        rates = updater.book.chip_rates(days)
+        updater.request(days)
+        self._usd_load = _ChipLoad(frozenset(days), rates, undated)
+        self._usd_note = self._usd_load.note(downloading=updater.downloading)
+        return rates
+
+    def in_usd(self, query: str) -> str:
+        """A cash report's query, reading SwC hands in dollars when several rooms are combined."""
+        return usd_conversion.in_usd(query, self.chip_rates(), self.db.backend)
+
+    def _prices_updated(self, _reached: bool) -> None:  # noqa: FBT001 - a Qt slot
+        """A download ended: load the population on screen again if its chips are priced otherwise now.
+
+        Edits the user has not applied are never applied for them: the note then says that
+        a refresh will convert the chips.
+        """
+        load = self._usd_load
+        if load is None:
+            return
+        if shared_updater().book.chip_rates(load.days) == load.rates:
+            self._show_usd_note(load.note(downloading=False))
+            return
+        shown = self.last_request if self.controller.status is LoadStatus.LOADING else self.controller.displayed
+        button = {1: getattr(self, "Button1", None), 2: getattr(self, "Button2", None)}.get(self.apply_button or 0)
+        if shown is None or button is None or not button.isEnabled():
+            return
+        self._sync_draft()
+        edited = self._current_hero_data() != shown.hero_data or self.controller.draft != shown.state
+        if edited or self._players_read() != self._load_players:
+            self._show_usd_note(_("Bitcoin prices are ready: refresh to see SwC chips in USD"))
+            return
+        button.click()
+
+    def _show_usd_note(self, note: str) -> None:
+        """Change the line about SwC chips above results that are already on screen."""
+        self._usd_note = note
+        if self._applied_chips and self._applied_chips[-1].criterion == "usd":
+            self._applied_chips = (*self._applied_chips[:-1], Chip("usd", note, removable=False))
+            self.appliedChanged.emit()
 
     def get_selected_players(self) -> list[tuple[str, int]]:
         """``(site, playerId)`` for every player the reports read, in order (#434).
@@ -2171,6 +2296,15 @@ class Filters(QWidget):
             self.heroList.addItem(
                 resolve_site_icon(PHH_SITE_NAME), f"{name} on {PHH_SITE_NAME}", ("site_alias", PHH_SITE_NAME, name)
             )
+
+        named = [
+            data[1:]
+            for data in map(self.heroList.itemData, range(self.heroList.count()))
+            if data[1] != PHH_SITE_NAME  # a data source, not a room one plays in
+        ]
+        if len({site for site, _alias in named}) > 1:
+            self.all_rooms = HeroProfile.of_links("all rooms", named)
+            self.heroList.addItem(_("All rooms (combined, in USD)"), ALL_ROOMS)
 
         # Multiroom hero profiles (aggregate a player's identity across rooms).
         getter = getattr(self.conf, "get_hero_profiles", None)
@@ -2939,7 +3073,7 @@ class Filters(QWidget):
                 self.update_positions_for_hero(selected_hero, selected_site)
                 self.update_currencies_for_hero(selected_hero, selected_site)
                 self.update_tourney_filters_for_hero(selected_hero, selected_site)
-            elif (profile := self.get_selected_hero_profile()) is not None:
+            elif (profile := self._profile_of(data)) is not None:
                 self.update_sites_for_profile(profile)
         self._reload_presets()  # what the game and stake lists offer decides the shipped list
         # Reached on every hero change too, not just the first: the six updates

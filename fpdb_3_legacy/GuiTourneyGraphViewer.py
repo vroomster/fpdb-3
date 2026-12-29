@@ -26,6 +26,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QCheckBox, QFrame, QMessageBox, QSplitter, QVBoxLayout
 
 from fpdb_3_legacy import Database, Filters, graph_money, gui_empty_state, text_scale
+from fpdb_3_legacy.btc_prices import SWC_CURRENCY, SWC_SITE
 from fpdb_3_legacy.Filters import parse_tourney_buyin_key
 from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.localized_formats import format_number
@@ -113,6 +114,7 @@ class GuiTourneyGraphViewer(AutoLoadedTab, QSplitter):
         self.report_layout.add_control(self.icmCheck)
         self.icm_cache: dict[Any, float | None] = {}
         self.graph_rows: list[Any] = []
+        self.usd_rates: dict[int, float] = {}  # dollars per chip of each converted tournament
         self.addWidget(self.graphFrame)
         self.setStretchFactor(0, 0)
         self.setStretchFactor(1, 1)
@@ -307,6 +309,7 @@ class GuiTourneyGraphViewer(AutoLoadedTab, QSplitter):
                 allin_hands(self.db, playerids),
                 lambda hand_id: Hand.hand_factory(hand_id, self.conf, self.db),
                 cache=self.icm_cache,
+                rates=self.usd_rates,
             )
         except Exception:  # noqa: BLE001 - the profit line stands without it
             log.warning("GuiTourneyGraphViewer: the ICM line could not be computed", exc_info=True)
@@ -404,6 +407,7 @@ class GuiTourneyGraphViewer(AutoLoadedTab, QSplitter):
         self.db.cursor.execute(tmp)
         winnings = self.db.cursor.fetchall()
         self.db.rollback()
+        winnings = self._chips_in_usd(winnings)
         self.graph_rows = list(winnings)
 
         log.debug(f"GuiTourneyGraphViewer.getData: SQL query returned {len(winnings)} records.")
@@ -420,6 +424,26 @@ class GuiTourneyGraphViewer(AutoLoadedTab, QSplitter):
         # The currencies the tournaments were paid in: a sum of two of them is in
         # neither, so the legend may not label it with one of them (#1140).
         return greenline / 100.0, graph_money.population_currencies(row[8] for row in winnings)
+
+    def _chips_in_usd(self, rows):
+        """The graph's rows with SwC results in dollars, when several rooms are combined.
+
+        Each at the bitcoin price of the UTC day its tournament started. The rate of a
+        converted tournament is kept: the ICM line takes its luck out in the same dollars.
+        """
+        self.usd_rates: dict[int, float] = {}
+        swc_id = self.filters.getSiteIds().get(SWC_SITE)
+        days = {int(row[0]): str(row[9])[:10] for row in rows if row[8] == SWC_CURRENCY and row[10] == swc_id}
+        if not days:
+            return rows
+        rates = self.filters.chip_rates(set(days.values()))
+        self.usd_rates = {tourney: rates[day] for tourney, day in days.items() if day in rates}
+        return [
+            (row[0], float(row[1]) * self.usd_rates[int(row[0])], *row[2:8], "USD", *row[9:])
+            if int(row[0]) in self.usd_rates
+            else row
+            for row in rows
+        ]
 
     def getChipEVCurves(self, apply_filters):
         """Compute the cumulative ChipEV-by-position curves for the hero.

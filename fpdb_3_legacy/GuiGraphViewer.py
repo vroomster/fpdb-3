@@ -404,6 +404,8 @@ class GuiGraphViewer(AutoLoadedTab, QSplitter):  # pylint: disable=too-many-inst
         tmp = tmp.replace("<limit_test>", limittest)
         tmp = tmp.replace("<currency_test>", currencytest)
         tmp = tmp.replace(",)", ")")
+        if units != "BB":
+            tmp = self.filters.in_usd(tmp)
 
         log.warning(f"GuiGraphViewer.getRingProfitGraph: Executing SQL query:\n{tmp}")
 

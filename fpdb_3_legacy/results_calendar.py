@@ -549,7 +549,7 @@ class ResultsCalendar(AutoLoadedTab, QSplitter):  # pylint: disable=too-many-ins
         query = self.sql.query["periodResultsHands"]
         for placeholder, value in replacements.items():
             query = query.replace(placeholder, value)
-        return query
+        return self.filters.in_usd(query)
 
     # -- display --------------------------------------------------------
 

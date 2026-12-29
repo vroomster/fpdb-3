@@ -169,6 +169,13 @@ def test_each_view_groups_the_results_it_shows() -> None:
     assert [r.tourney_id for r in filter_results(results, BY_DESCRIPTION, first.key)] == [1, 3]
 
 
+def test_a_type_converted_in_part_keeps_one_row_for_each_currency() -> None:
+    results = [result(1, tourney_type_id=1, currency="USD"), result(2, tourney_type_id=1, currency="mBTC")]
+    groups = group_results(BY_DESCRIPTION, results)
+    assert [group.summary.count for group in groups] == [1, 1]
+    assert [filter_results(results, BY_DESCRIPTION, group.key)[0].currency for group in groups] == ["USD", "mBTC"]
+
+
 def test_the_description_reads_like_a_tournament_list() -> None:
     assert describe(result(1)) == "SNG (3-max) Hyper NL Hold'em"
     assert describe(result(1, sng=False, entries=180, max_seats=9, knockout=True)) == "MTT (9-max) Hyper NL Hold'em KO"

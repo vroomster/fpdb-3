@@ -17,10 +17,12 @@ money figure, ROI and ITM, which would otherwise read it as a lost buy-in.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from typing import Any
+
+from fpdb_3_legacy.btc_prices import SWC_CURRENCY, SWC_SITE
 
 # Group-by modes of the results table.
 BY_DESCRIPTION = "description"
@@ -112,6 +114,8 @@ class TourneyResult:  # pylint: disable=too-many-instance-attributes  # one colu
     knockout: bool = False
     re_entry: bool = False
     sng: bool = False
+    #: The buy-in and fee in chips, of a result converted to dollars.
+    chips_cost: float | None = None
 
     @property
     def known(self) -> bool:
@@ -313,6 +317,40 @@ class Summary:  # pylint: disable=too-many-instance-attributes  # one running to
         return self.net / self.known if self.known else None
 
 
+def in_usd(results: Iterable[TourneyResult], chip_rates: Mapping[str, float]) -> list[TourneyResult]:
+    """The results with SwC chips in dollars, at the rate of the UTC day each tournament started.
+
+    One without a start time, or of a day without a rate, stays in chips.
+    """
+    converted = []
+    for result in results:
+        rate = chip_rates.get(chip_day(result) or "")
+        if rate is not None:
+            result = replace(  # noqa: PLW2901
+                result,
+                currency="USD",
+                buy_in=result.buy_in * rate,
+                fee=result.fee * rate,
+                prize=None if result.prize is None else result.prize * rate,
+                bounties=result.bounties * rate,
+                chips_cost=result.cost,
+            )
+        converted.append(result)
+    return converted
+
+
+def is_in_chips(result: TourneyResult) -> bool:
+    """Whether a tournament's amounts are SwC chips."""
+    return result.site == SWC_SITE and result.currency == SWC_CURRENCY
+
+
+def chip_day(result: TourneyResult) -> str | None:
+    """The UTC day whose bitcoin price a SwC tournament is converted at; None for any other."""
+    if not is_in_chips(result) or result.start is None:
+        return None
+    return result.start.date().isoformat()
+
+
 def summarize(results: Iterable[TourneyResult]) -> dict[str, Summary]:
     """Totals per currency: amounts in different currencies are never added together."""
     totals: dict[str, Summary] = {}
@@ -371,8 +409,12 @@ class Group:  # pylint: disable=too-many-instance-attributes  # a row and what i
 def group_key(mode: str, result: TourneyResult) -> tuple[Any, ...]:
     """Which row of the ``mode`` view a result is counted in."""
     if mode == BY_DESCRIPTION:
-        return (result.tourney_type_id, result.player_id)
+        # The currency last: SwC tournaments of one type can be in dollars or left in chips.
+        return (result.tourney_type_id, result.player_id, result.currency)
     if mode == BY_BUYIN:
+        if result.chips_cost is not None:
+            # The level that was played, whatever a bitcoin was worth that day.
+            return (result.currency, round(result.chips_cost, 2), SWC_CURRENCY)
         return (result.currency, round(result.cost, 2))
     if mode == BY_DATE:
         day = result.local_day
