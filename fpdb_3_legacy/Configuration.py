@@ -1303,7 +1303,7 @@ class Config(
         if file == self.file:
             self._loaded_file_fingerprint = _file_fingerprint(self.file)
 
-    def save_document(self, doc) -> None:
+    def _save_document(self, doc) -> None:
         """Write a document read from fpdb's own file and changed since, leaving the one in use alone."""
         in_step = not self.changed_on_disk()
         self._back_up_file()

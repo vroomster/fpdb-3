@@ -197,7 +197,7 @@ class ConfigImportMixin(ConfigBase):
                 saved[1] if without_hud is None else import_interval(without_hud),
             )
             _write_intervals(_import_node(doc), intervals)
-            self.save_document(doc)
+            self._save_document(doc)
         self.adopt_auto_import_intervals(*intervals)
         return intervals
 
