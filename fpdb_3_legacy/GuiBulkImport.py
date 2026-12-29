@@ -129,6 +129,8 @@ class BulkImportThread(QThread):
 class GuiBulkImport(QWidget):
     """Widget for bulk importing hand history files."""
 
+    import_ended = Signal()  # finished or failed, and the user has been told
+
     def load_clicked(self) -> None:
         """Handle load button click event by spawning a background thread."""
         # Does the lock acquisition need to be more sophisticated for multiple dirs?
@@ -192,6 +194,11 @@ class GuiBulkImport(QWidget):
             self.import_thread.start()
         else:
             log.warning("bulk import aborted - global lock not available")
+            QMessageBox.information(
+                self,
+                _("Bulk Import"),
+                _("Auto Import or other database work is running. Stop it, then click Bulk Import here."),
+            )
 
     def on_progress_started(self, total: int) -> None:
         """Initialize and show progress dialog on the main thread."""
@@ -290,6 +297,7 @@ class GuiBulkImport(QWidget):
         main_window = getattr(self, "main_window", None) or self.parent()
         if main_window is not None and hasattr(main_window, "refresh_after_import"):
             main_window.refresh_after_import(data_changed=stored > 0)
+        self.import_ended.emit()
 
     def _show_summary(self, text: str, *, review: bool) -> None:
         """Show the completion message, with a way to the failed hands when there are some."""
@@ -392,6 +400,7 @@ class GuiBulkImport(QWidget):
         self.load_button.setText(_("Bulk Import"))
         self.progress_bar.setVisible(False)
         QMessageBox.warning(self, _("Bulk Import Error"), error_msg)
+        self.import_ended.emit()
 
     def get_vbox(self) -> QVBoxLayout:
         """Return the main widget container."""
@@ -539,6 +548,22 @@ class GuiBulkImport(QWidget):
         item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
         item.setCheckState(0, Qt.CheckState.Unchecked)
         item.setIcon(0, icon)
+
+    def import_configured_folders(self) -> bool:
+        """Import every configured folder, each once, as if the player had picked them all.
+
+        Returns whether the import started; ``import_ended`` then says when it is over.
+        """
+        root = self.import_tree.invisibleRootItem()
+        seen: set[str] = set()
+        for i in range(root.childCount()):
+            item = root.child(i)
+            folder = os.path.normcase(os.path.normpath(os.path.expanduser(item.text(1))))
+            item.setSelected(folder not in seen)
+            seen.add(folder)
+        self.importDir.clear()  # one of the folders above, by default
+        self.load_clicked()
+        return not self.load_button.isEnabled()  # off for as long as an import runs
 
     def _check_selected_rows(self) -> None:
         """Tick exactly the selected rows: they are the ones load_clicked imports."""

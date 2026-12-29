@@ -1874,16 +1874,44 @@ def is_network_detectable(network_name: str) -> bool:
     return network_name in SUPPORTED_SITES
 
 
+def network_for_site(site_name: str) -> str:
+    """The network, as named in SUPPORTED_SITES, whose detector finds ``site_name``."""
+    if site_name.startswith("PokerStars"):
+        return "PokerStars"
+    if site_name == "PMU Poker":
+        # PMU Poker standard (iPoker)
+        return "iPoker"  # PMU Poker is on iPoker network
+    if site_name == "PMU Poker (PartyPoker)":
+        # PMU Poker on PartyPoker network (old version)
+        return "PartyGaming"  # PMU Poker PartyPoker version uses PartyGaming detector
+    if site_name in [
+        "FDJ Poker",
+        "Poker770",
+        "NetBet Poker",
+        "En ligne",
+        "Bwin.fr Poker",
+        "PartyPoker.fr",
+        "Bet365.fr Poker",
+        "ChampionPoker",
+    ]:
+        return "iPoker"
+    if site_name in ["Americas Cardroom", "ACR Poker", "WinningPoker"]:
+        return "ACR"
+    if site_name in ["PartyPoker", "Party Poker", "Bwin Poker"]:
+        return "PartyGaming"
+    return site_name
+
+
 class DetectInstalledSites:
     """Main class for detecting installed poker sites."""
 
-    def __init__(self, sitename: str = "All", hero_names: Iterable[str] = ()) -> None:
-        """Initialize site detector.
+    def __init__(self, sitename: str = "All", hero_names: Iterable[str] = (), config: Any = None) -> None:
+        """Initialize site detector, for ``config`` or else the default configuration file.
 
         ``hero_names`` are screen names to try in a folder that can be checked
         but not listed, such as a macOS sandbox container.
         """
-        self.config = Configuration.Config()
+        self.config = config if config is not None else Configuration.Config()
         self.sitestatusdict = {}
         self.sitename = sitename
         self.heroname = ""

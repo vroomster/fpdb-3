@@ -277,31 +277,7 @@ class ModernSiteCard(QFrame):
 
     def get_network_for_skin(self, site_name):
         """Map a skin to its parent network for detection."""
-        # Use the existing logic from fpdb.pyw
-        if site_name.startswith("PokerStars"):
-            return "PokerStars"
-        if site_name == "PMU Poker":
-            # PMU Poker standard (iPoker)
-            return "iPoker"  # PMU Poker is on iPoker network
-        if site_name == "PMU Poker (PartyPoker)":
-            # PMU Poker on PartyPoker network (old version)
-            return "PartyGaming"  # PMU Poker PartyPoker version uses PartyGaming detector
-        if site_name in [
-            "FDJ Poker",
-            "Poker770",
-            "NetBet Poker",
-            "En ligne",
-            "Bwin.fr Poker",
-            "PartyPoker.fr",
-            "Bet365.fr Poker",
-            "ChampionPoker",
-        ]:
-            return "iPoker"
-        if site_name in ["Americas Cardroom", "ACR Poker", "WinningPoker"]:
-            return "ACR"
-        if site_name in ["PartyPoker", "Party Poker", "Bwin Poker"]:
-            return "PartyGaming"
-        return site_name
+        return DetectInstalledSites.network_for_site(site_name)
 
     def detect_clicked(self) -> None:
         """Automatically detect paths."""

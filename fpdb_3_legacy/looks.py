@@ -30,7 +30,16 @@ from fpdb_3_legacy.i18n import N_
 from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.loggingFpdb import get_logger
 
-__all__ = ["DEFAULT_LOOK", "LOOKS", "Look", "LookChooser", "ask_for_look", "look_name", "needs_look_choice"]
+__all__ = [
+    "DEFAULT_LOOK",
+    "LOOKS",
+    "Look",
+    "LookCards",
+    "LookChooser",
+    "ask_for_look",
+    "look_name",
+    "needs_look_choice",
+]
 
 log = get_logger("looks")
 
@@ -171,6 +180,38 @@ class _LookCard(QAbstractButton):
         )
 
 
+class LookCards(QWidget):
+    """The looks as cards in a row, one of them chosen."""
+
+    lookPicked = Signal(str)  # noqa: N815
+    activated = Signal()
+
+    def __init__(self, current: str = DEFAULT_LOOK, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.group = QButtonGroup(self)
+        self.group.setExclusive(True)
+        self.cards: dict[str, _LookCard] = {}
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(18)
+        for look in LOOKS:
+            card = _LookCard(look, _theme_file_colors(look.theme), self)
+            card.activated.connect(self.activated)
+            self.group.addButton(card)
+            self.cards[look.theme] = card
+            row.addWidget(card)
+        chosen = self.cards.get(current, self.cards[DEFAULT_LOOK])
+        chosen.setChecked(True)
+        self.setFocusProxy(chosen)
+        self.group.buttonClicked.connect(lambda card: self.lookPicked.emit(card.look.theme))
+
+    @property
+    def theme(self) -> str:
+        """The theme file of the look chosen now."""
+        card = self.group.checkedButton()
+        return card.look.theme if isinstance(card, _LookCard) else DEFAULT_LOOK
+
+
 class LookChooser(QDialog):
     """Three cards, one of them chosen, and Continue."""
 
@@ -193,21 +234,11 @@ class LookChooser(QDialog):
         hint.setObjectName("mutedLabel")
         hint.setWordWrap(True)
         layout.addWidget(hint)
-        self.group = QButtonGroup(self)
-        self.group.setExclusive(True)
-        self.cards: dict[str, _LookCard] = {}
-        row = QHBoxLayout()
-        row.setSpacing(18)
-        for look in LOOKS:
-            card = _LookCard(look, _theme_file_colors(look.theme), self)
-            card.activated.connect(self.accept)
-            self.group.addButton(card)
-            self.cards[look.theme] = card
-            row.addWidget(card)
-        layout.addLayout(row)
-        chosen = self.cards.get(current, self.cards[DEFAULT_LOOK])
-        chosen.setChecked(True)
-        self.group.buttonClicked.connect(lambda card: self.lookPicked.emit(card.look.theme))
+        self.look_cards = LookCards(current)
+        self.look_cards.activated.connect(self.accept)
+        self.look_cards.lookPicked.connect(self.lookPicked)
+        self.cards = self.look_cards.cards
+        layout.addWidget(self.look_cards)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         self.continue_button = QPushButton(_("Continue"))
@@ -216,13 +247,12 @@ class LookChooser(QDialog):
         self.continue_button.clicked.connect(self.accept)
         buttons.addWidget(self.continue_button)
         layout.addLayout(buttons)
-        chosen.setFocus()
+        self.look_cards.setFocus()
 
     @property
     def theme(self) -> str:
         """The theme file of the look chosen now."""
-        card = self.group.checkedButton()
-        return card.look.theme if isinstance(card, _LookCard) else DEFAULT_LOOK
+        return self.look_cards.theme
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802  # pylint: disable=invalid-name  # Qt override
         """Return continues from a card too, where a focused button would otherwise keep the key."""

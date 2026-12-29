@@ -612,7 +612,6 @@ def test_loading_the_profile_keeps_the_intervals_in_step(desktop, monkeypatch):
     new.get_db_parameters.return_value = {"db-server": "sqlite"}
     load = MagicMock(side_effect=lambda **_k: old.set_auto_import_intervals.assert_called_once_with(with_hud=4) or new)
     monkeypatch.setattr(GuiAutoImport.Configuration, "Config", load)
-    window.display_config_created_dialogue = False
     window._configured_log_dir = new.dir_log
     window.lock = MagicMock()
     window.db = MagicMock(wrongDbVersion=False)
@@ -828,3 +827,33 @@ def test_recreated_tables_get_the_histories_again(desktop, monkeypatch):
     window.dia_recreate_tables(None)
     window.db.recreate_tables.assert_called_once()
     tab.importer.clearFileList.assert_called_once()
+
+
+def test_refreshing_the_settings_stays_on_the_database_in_use(desktop):
+    window, _options, _launch = desktop
+    window.config = MagicMock(db_selected="chosen", supported_databases={"chosen": 1, "default": 2})
+    window.config.reload.side_effect = lambda: setattr(window.config, "db_selected", "default") or True
+    assert window._refresh_config("chosen")
+    assert window.config.db_selected == "chosen"
+    window.config.reload.side_effect = lambda: False
+    assert not window._refresh_config("chosen")
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_auto_import_waits_for_the_import_asked_for_in_the_setup(desktop, monkeypatch, started):
+    window, options, _launch = desktop
+    tab = MagicMock(spec=["import_configured_folders", "import_ended"])
+    tab.import_configured_folders.return_value = started
+    names = type(window).import_configured_folders.__globals__
+    monkeypatch.setattr(names["GuiBulkImport"], "GuiBulkImport", MagicMock)
+    window.nb = MagicMock()
+    window.nb.currentWidget.return_value = tab
+    monkeypatch.setattr(window, "tab_bulk_import", MagicMock())
+    start = MagicMock()
+    monkeypatch.setattr(window, "tab_auto_import", start)
+    window.import_configured_folders(then_auto_import=True)
+    if started:
+        start.assert_not_called()
+        tab.import_ended.connect.call_args.args[0]()
+    start.assert_called_once()
+    assert options.autoimport

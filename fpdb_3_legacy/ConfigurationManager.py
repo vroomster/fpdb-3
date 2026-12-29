@@ -122,6 +122,8 @@ class ConfigurationManager:
             self._change_history: list[ConfigChange] = []
             self._pending_changes: list[ConfigChange] = []
             self._config_file_path: str | None = None
+            #: The database named on the command line (-d), which every reload stays on.
+            self.database_name: str | None = None
             self._last_saved_state: dict[str, Any] = {}  # Last saved state
 
     def initialize(self, config_file=None) -> None:
@@ -235,7 +237,7 @@ class ConfigurationManager:
                 old_config = self._config
 
                 # Reload from file
-                new_config = Configuration.Config(file=self._config_file_path)
+                new_config = Configuration.Config(file=self._config_file_path, dbname=self.database_name)
 
                 # Identify changes
                 changes = self._identify_changes(old_config, new_config)
