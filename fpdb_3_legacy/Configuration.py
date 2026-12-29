@@ -1297,14 +1297,28 @@ class Config(
         """
         if file is None:
             file = self.file
-            try:
-                _replace_with(f"{file}.backup", Path(file).read_bytes(), permissions_of=file)
-            except OSError as e:
-                log.exception(f"Failed to copy file {file} to backup. Exception: {e}")
+            self._back_up_file()
 
-        _replace_with(file, self.wrap_long_lines(config_xml.to_xml(self.doc)).encode("utf-8"))
+        self._write_document(file, self.doc)
         if file == self.file:
             self._loaded_file_fingerprint = _file_fingerprint(self.file)
+
+    def _save_document(self, doc) -> None:
+        """Write a document read from fpdb's own file and changed since, leaving the one in use alone."""
+        in_step = not self.changed_on_disk()
+        self._back_up_file()
+        self._write_document(self.file, doc)
+        if in_step:
+            self._loaded_file_fingerprint = _file_fingerprint(self.file)
+
+    def _back_up_file(self) -> None:
+        try:
+            _replace_with(f"{self.file}.backup", Path(self.file).read_bytes(), permissions_of=self.file)
+        except OSError as e:
+            log.exception(f"Failed to copy file {self.file} to backup. Exception: {e}")
+
+    def _write_document(self, file, doc) -> None:
+        _replace_with(file, self.wrap_long_lines(config_xml.to_xml(doc)).encode("utf-8"))
 
     def wrap_long_lines(self, s):
         lines = [self.wrap_long_line(line) for line in s.splitlines()]

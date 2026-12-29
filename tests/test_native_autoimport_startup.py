@@ -55,6 +55,11 @@ def desktop(app, monkeypatch):
             self.settings["global_lock"].acquire.return_value = True
             self.config = MagicMock()
             self.config.get_import_parameters.return_value = {"interval": "5"}
+            self.config.get_auto_import_intervals.return_value = (5, 60)
+            self.config.set_auto_import_intervals.side_effect = lambda with_hud=5, without_hud=60: (
+                with_hud,
+                without_hud,
+            )
             self.sql = None
 
     window = Desktop()
@@ -497,3 +502,145 @@ def test_hands_queued_for_a_hud_that_is_gone_are_dropped():
     GuiAutoImport.AutoImportThread(importer, lock).run()
     importer.close_hud_sender.assert_called_once()
     assert not lock.locked()
+
+
+def test_the_import_interval_follows_the_hud(desktop):
+    window, _options, launch = desktop
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    tab.startButton.setChecked(True)
+    timer = tab.importtimer
+    assert (timer.isActive(), timer.interval()) == (True, 60_000)
+
+    tab.hudButton.setChecked(True)
+    assert timer.interval() == 5_000
+    tab.hudIntervalEntry.setValue(3)
+    tab.noHudIntervalEntry.setValue(120)
+    assert timer.interval() == 3_000, "a change applies at once, and only the one in use"
+
+    tab.hudButton.setChecked(False)
+    assert timer.interval() == 120_000
+    tab.pipe_to_hud.poll.return_value = 0
+    tab._check_hud_process()
+
+    launch.side_effect = OSError("HUD unavailable")
+    tab.hudButton.setChecked(True)
+    assert timer.interval() == 120_000
+    assert tab.importtimer is timer
+    assert timer.isActive()
+
+
+@pytest.mark.parametrize("leave", [None, "close the tab", "quit"])
+def test_changed_intervals_are_saved_once(desktop, qtbot, monkeypatch, leave):
+    window, _options, _launch = desktop
+    window.db = None
+    window.quitting = False
+    monkeypatch.setattr(GuiAutoImport, "INTERVAL_SAVE_DELAY_MS", 50 if leave is None else 60_000)
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    save = window.config.set_auto_import_intervals
+    tab.hudIntervalEntry.setValue(4)
+    tab.noHudIntervalEntry.setValue(30)
+    save.assert_not_called()
+    if leave is None:
+        qtbot.waitUntil(lambda: save.called)
+    elif leave == "quit":
+        window.cleanup()
+    else:
+        tab.shutdown_workers()
+    save.assert_called_once_with(with_hud=4, without_hud=30)
+
+
+def test_a_failed_interval_save_is_tried_again_on_close(desktop):
+    window, _options, _launch = desktop
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    save = window.config.set_auto_import_intervals
+    working = save.side_effect
+    save.side_effect = OSError("disk full")
+    tab.hudIntervalEntry.setValue(4)
+    tab._save_intervals()
+    window.config.get_auto_import_intervals.return_value = (9, 9)
+    tab.follow_intervals(window.config)
+    assert (tab.hudIntervalEntry.value(), tab.noHudIntervalEntry.value()) == (4, 9), "what is not saved yet stays"
+
+    save.side_effect = working
+    tab.shutdown_workers()
+    assert save.call_count == 2
+    tab._save_pending_intervals()
+    assert save.call_count == 2
+
+
+def test_only_the_changed_interval_is_saved_and_the_other_is_followed(desktop):
+    window, _options, _launch = desktop
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    save = window.config.set_auto_import_intervals
+    save.side_effect = lambda with_hud: (with_hud, 120)  # changed by another fpdb
+    tab.startButton.setChecked(True)
+    tab.hudIntervalEntry.setValue(4)
+    tab._save_intervals()
+    save.assert_called_once_with(with_hud=4)
+    assert tab.noHudIntervalEntry.value() == 120
+    assert tab.importtimer.interval() == 120_000
+
+
+def test_closing_the_tab_cancels_an_injection_before_saving(desktop, monkeypatch):
+    window, _options, _launch = desktop
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    order = []
+    monkeypatch.setattr(tab, "_cancel_swc_attach", lambda: order.append("cancel"))
+    monkeypatch.setattr(tab, "stop_hud", lambda: order.append("HUD"))
+    window.config.set_auto_import_intervals.side_effect = lambda **_k: order.append("save") or (4, 60)
+    tab.hudIntervalEntry.setValue(4)
+    tab.shutdown_workers()
+    assert order == ["cancel", "HUD", "save"]
+
+
+def test_loading_the_profile_keeps_the_intervals_in_step(desktop, monkeypatch):
+    window, options, _launch = desktop
+    options.config = options.dbname = None
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    old = window.config
+    tab.hudIntervalEntry.setValue(4)
+    new = MagicMock(file_error=None, example_copy=False, wrongConfigVersion=False, config_reference_errors=[])
+    new.get_auto_import_intervals.return_value = (4, 90)
+    new.get_db_parameters.return_value = {"db-server": "sqlite"}
+    load = MagicMock(side_effect=lambda **_k: old.set_auto_import_intervals.assert_called_once_with(with_hud=4) or new)
+    monkeypatch.setattr(GuiAutoImport.Configuration, "Config", load)
+    window.display_config_created_dialogue = False
+    window._configured_log_dir = new.dir_log
+    window.lock = MagicMock()
+    window.db = MagicMock(wrongDbVersion=False)
+    monkeypatch.setattr(window, "validate_config", MagicMock())
+    window.load_profile()
+    assert window.config is new
+    assert tab.config is old, "the one its importer reads hands with"
+    old.adopt_auto_import_intervals.assert_called_with(4, 90)
+    assert tab.noHudIntervalEntry.value() == 90
+
+    tab.noHudIntervalEntry.setValue(30)
+    old.set_auto_import_intervals.side_effect = lambda without_hud: (4, without_hud)
+    tab._save_intervals()
+    new.adopt_auto_import_intervals.assert_called_once_with(4, 30)
+
+
+@pytest.mark.parametrize("message", ["1 changes applied successfully", "No changes detected"])
+def test_a_reloaded_interval_is_used_at_once(desktop, monkeypatch, message):
+    window, _options, _launch = desktop
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    tab.startButton.setChecked(True)
+    reloaded = MagicMock()
+    reloaded.get_auto_import_intervals.return_value = (7, 70)
+    manager = MagicMock(initialized=True)
+    manager.reload_config.return_value = (True, message, [])
+    manager.get_config.return_value = reloaded
+    monkeypatch.setitem(window.reload_config.__func__.__globals__, "ConfigurationManager", lambda: manager)
+    window.info_box = MagicMock()
+    window.reload_config()
+    assert (tab.hudIntervalEntry.value(), tab.noHudIntervalEntry.value()) == (7, 70)
+    assert tab.importtimer.interval() == 70_000
+    assert not tab._unsaved_intervals

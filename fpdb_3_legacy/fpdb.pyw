@@ -1527,6 +1527,8 @@ class fpdb(QMainWindow):
                 for thread in self.threads:
                     if hasattr(thread, "config"):
                         thread.config = self.config
+                    if isinstance(thread, GuiAutoImport.GuiAutoImport):
+                        thread.follow_intervals(self.config)
 
                 if shown in reports:
                     self._show_screen(report_for_tab(shown))
@@ -1997,6 +1999,11 @@ class fpdb(QMainWindow):
         - self.config
         - self.db.
         """
+        # The file is about to be read: what a tab has yet to save goes in first.
+        import_tabs = [thread for thread in self.threads if isinstance(thread, GuiAutoImport.GuiAutoImport)]
+        for tab in import_tabs:
+            tab._save_pending_intervals()
+
         # Load the configuration
         self.config = Configuration.Config(file=options.config, dbname=options.dbname)
         if self.config.file_error:
@@ -2067,6 +2074,9 @@ class fpdb(QMainWindow):
                     self.info_box("Configuration upgraded", [f"Backup saved to {backup}"])
                 except (OSError, ValueError) as exc:
                     self.warning_box(f"Configuration upgrade failed: {exc}")
+
+        for tab in import_tabs:
+            tab.follow_intervals(self.config)
 
         # Set up application settings
         self.settings = {}
@@ -2269,6 +2279,7 @@ class fpdb(QMainWindow):
             if isinstance(thread, GuiAutoImport.GuiAutoImport):
                 thread._cancel_swc_attach()
                 thread.stop_hud()
+                thread._save_pending_intervals()
 
         if self.db is not None:
             if self.db.backend == self.db.MYSQL_INNODB:

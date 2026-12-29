@@ -12,6 +12,8 @@ import sys
 import tempfile
 import time
 import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from fpdb_3_legacy.loggingFpdb import get_logger
@@ -142,6 +144,29 @@ def acquire_hud_instance_lock(source: str, name: str = HUD_INSTANCE_LOCK_NAME) -
         detail = f" ({lock.last_error})" if lock.last_error else ""
         raise SingleInstanceError(f"The FPDB HUD process is already running{detail}")
     return lock
+
+
+@contextmanager
+def config_write_lock(timeout: float = 2.0) -> Iterator[None]:
+    """Hold off the other fpdb processes while the configuration file is read, changed and written.
+
+    Raises TimeoutError when another process keeps the lock. Where locks cannot
+    be tested at all, saving goes on without one.
+    """
+    lock = InterProcessLock(name="fpdb_config_file")
+    deadline = time.monotonic() + timeout
+    try:
+        while not lock.acquire("configuration"):
+            if time.monotonic() > deadline:
+                msg = "another fpdb process is still writing the configuration"
+                raise TimeoutError(msg)
+            time.sleep(0.02)
+    except LockUndeterminedError:
+        log.warning("Saving the configuration without a lock", exc_info=True)
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 class InterProcessLockBase:
