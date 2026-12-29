@@ -371,6 +371,7 @@ def test_hands_wait_until_the_launched_hud_owns_the_listener(desktop, monkeypatc
     tab._check_hud_process()
     tab.importer.setCallHud.assert_called_once_with(False)
     assert tab.textview.toPlainText().count("gets no hands yet") == 1
+    assert "gets no hands yet" in tab.hud_screen.problem_label.text()
 
     note["text"] = f"pid=2 session={GuiAutoImport.session_id()!r} role='hud'"
     tab._check_hud_process()
@@ -745,6 +746,9 @@ def test_closing_both_screens_during_a_slow_import_gives_the_lock_back(desktop, 
     tab.import_thread = MagicMock()
     tab.import_thread.isRunning.return_value = True
     tab.import_thread.wait.return_value = False
+    capture = MagicMock()
+    capture.isRunning.return_value = True  # outlasts its wait too
+    tab.swc_tailing_thread = capture
     adopted = []
     monkeypatch.setattr(GuiAutoImport.Importer, "adopt_orphaned_import", lambda *args: adopted.append(args))
 
@@ -752,7 +756,10 @@ def test_closing_both_screens_during_a_slow_import_gives_the_lock_back(desktop, 
     assert tab._stop_cleanup_pending
     window.close_tab(0)
     lock.release.assert_not_called()
-    [(thread, cleanup)] = adopted
+    [(kept, _nothing), (thread, cleanup)] = adopted
+    assert kept is capture
+    capture.stop.assert_called_once()
+    capture.setParent.assert_called_once_with(None)
     assert thread is tab.import_thread
     tab.import_thread.isRunning.return_value = False
     tab._wait_for_import_worker_stop()
@@ -790,3 +797,34 @@ def test_the_hud_screen_opens_the_hud_settings(desktop, monkeypatch):
     for button in window.threads[0].hud_screen.findChildren(QPushButton):
         button.click()
     assert opened == [handler for _label, handler in HUD_SETTINGS]
+
+
+def test_stopping_a_slow_hud_clears_its_warning(desktop, monkeypatch):
+    window, _options, _launch = desktop
+    window.tab_hud(None)
+    tab = window.threads[0]
+    monkeypatch.setattr(GuiAutoImport, "read_lock_owner", lambda *_a: None)
+    monkeypatch.setattr(GuiAutoImport, "HUD_READY_WARNING_SECONDS", -1)
+    tab.hudButton.setChecked(True)
+    tab._check_hud_process()
+    assert not tab.hud_screen.problem_label.isHidden()
+    tab.hudButton.setChecked(False)
+    assert tab.hud_screen.problem_label.isHidden()
+
+
+def test_recreated_tables_get_the_histories_again(desktop, monkeypatch):
+    window, _options, _launch = desktop
+    window.tab_auto_import(None)
+    window.tab_hud(None)
+    tab = window.threads[0]
+    window.close_tab(window.nb_tab_names.index("Auto Import"))
+    names = window.dia_recreate_tables.__func__.__globals__
+    box = MagicMock()
+    box.return_value.exec.return_value = box.Yes
+    monkeypatch.setitem(names, "QMessageBox", box)
+    window.obtain_global_lock = MagicMock(return_value=True)
+    window.release_global_lock = MagicMock()
+    window.db = MagicMock()
+    window.dia_recreate_tables(None)
+    window.db.recreate_tables.assert_called_once()
+    tab.importer.clearFileList.assert_called_once()

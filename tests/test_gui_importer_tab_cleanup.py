@@ -42,6 +42,8 @@ def _idle_auto_import():
     tab.import_thread = None
     tab.importtimer = None
     tab.doAutoImportBool = False
+    tab._stop_cleanup_pending = False
+    tab.swc_tailing_thread = None
     tab.config_observer = None
     tab.pipe_to_hud = None
     tab._hud_timer = None
@@ -205,9 +207,7 @@ def test_the_main_window_stops_the_workers_before_closing_the_database() -> None
     it first would mean never closing anything.
     """
     tree = ast.parse((ROOT / "fpdb_3_legacy" / "fpdb.pyw").read_text())
-    close_tab = next(
-        node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "close_tab"
-    )
+    close_tab = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "close_tab")
     hooks = [
         node.value
         for node in ast.walk(close_tab)

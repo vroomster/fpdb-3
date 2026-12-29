@@ -1069,21 +1069,7 @@ class GuiAutoImport(QWidget):
     def _finalize_auto_import_stop(self) -> None:
         """Release importer resources after no worker can still be using them."""
         self._stop_cleanup_pending = False
-        if self.swc_tailing_thread is not None:
-            self.swc_tailing_thread.stop()
-            # A poll can still be normalizing twenty thousand retained messages
-            # when this wait elapses, and the thread goes on running. Nothing it
-            # finds may reach the importer now: the global lock is released
-            # below, and an import from a thread the user has stopped writes to
-            # a database nothing is holding open for it. The signal goes first,
-            # so a late poll's hands are dropped rather than imported.
-            with suppress(RuntimeError, TypeError):
-                self.swc_tailing_thread.hand_imported.disconnect(self._on_swc_native_hand_imported)
-            self.swc_tailing_thread.wait(1000)
-            # Kept referenced while it drains; start_swc_native_capture will not
-            # adopt a thread that was told to stop, so a restart still gets one.
-            if not self.swc_tailing_thread.isRunning():
-                self.swc_tailing_thread = None
+        self._stop_swc_tailing()
         # Already done when Stop came from the button; repeated for the paths
         # that reach the finalizer without it.
         self._cancel_swc_attach()
@@ -1105,6 +1091,34 @@ class GuiAutoImport(QWidget):
         self.statusLabel.setText(_("Ready"))
         self.startButton.setEnabled(True)
         self._update_hud_status()
+
+    def _stop_swc_tailing(self) -> None:
+        """Take no more hands from the SwC capture, and give its thread a moment to end."""
+        if self.swc_tailing_thread is not None:
+            self.swc_tailing_thread.stop()
+            # A poll can still be normalizing twenty thousand retained messages
+            # when this wait elapses, and the thread goes on running. Nothing it
+            # finds may reach the importer now: the global lock is released
+            # below, and an import from a thread the user has stopped writes to
+            # a database nothing is holding open for it. The signal goes first,
+            # so a late poll's hands are dropped rather than imported.
+            with suppress(RuntimeError, TypeError):
+                self.swc_tailing_thread.hand_imported.disconnect(self._on_swc_native_hand_imported)
+            self.swc_tailing_thread.wait(1000)
+            # Kept referenced while it drains; start_swc_native_capture will not
+            # adopt a thread that was told to stop, so a restart still gets one.
+            if not self.swc_tailing_thread.isRunning():
+                self.swc_tailing_thread = None
+
+    def _let_go_of_swc_threads(self) -> None:
+        """Keep SwC threads that are still running when this widget goes: Qt aborts if they go with it."""
+        self._stop_swc_tailing()
+        for name in ("swc_tailing_thread", "swc_attach_thread"):
+            thread = getattr(self, name)
+            if thread is not None and thread.isRunning():
+                thread.setParent(None)
+                Importer.adopt_orphaned_import(thread, lambda: None)
+            setattr(self, name, None)
 
     def _swc_capture_wanted(self) -> bool:
         """Whether this configuration has any use for the SwC native capture.
@@ -1627,6 +1641,7 @@ class GuiAutoImport(QWidget):
             if self.pipe_to_hud is not None and self._hud_quit_asked_at is None:
                 # The poll below notices the exit, so the window stays usable.
                 self._ask_hud_to_quit()
+                self.hud_screen.show_problem("")
                 self.hudButton.setEnabled(False)
                 self._update_hud_status()
             return
@@ -1968,6 +1983,7 @@ class GuiAutoImport(QWidget):
         self._cancel_swc_attach()
         self.stop_hud()
         self._save_pending_intervals()
+        self._let_go_of_swc_threads()
         if not self.doAutoImportBool and self.importtimer is None and not self._stop_cleanup_pending:
             return
         self.doAutoImportBool = False

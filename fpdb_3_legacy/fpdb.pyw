@@ -1023,6 +1023,9 @@ class fpdb(QMainWindow):
                     for t in self.threads:
                         if isinstance(t, GuiBulkImport.GuiBulkImport | GuiAutoImport.GuiAutoImport):
                             t.importer.database.resetCache()
+                        if isinstance(t, GuiAutoImport.GuiAutoImport):
+                            # The files read into the old tables are to be read again.
+                            t.importer.clearFileList()
                 else:
                     log.info("User cancelled recreating tables")
             finally:
