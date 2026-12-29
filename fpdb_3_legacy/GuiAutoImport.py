@@ -672,16 +672,16 @@ class GuiAutoImport(QWidget):
         self.setLayout(mainLayout)
 
         # --- Settings Group ---
-        settingsGroup = QGroupBox(_("Settings"))
+        settingsGroup = QGroupBox(_("Import Frequency"))
         settingsLayout = QFormLayout()
         settingsGroup.setLayout(settingsLayout)
         mainLayout.addWidget(settingsGroup)
 
         with_hud, without_hud = self.config.get_auto_import_intervals()
         self.hudIntervalEntry = self._interval_entry(with_hud)
-        settingsLayout.addRow(QLabel(_("Import interval with HUD on:")), self.hudIntervalEntry)
+        settingsLayout.addRow(QLabel(_("With HUD on:")), self.hudIntervalEntry)
         self.noHudIntervalEntry = self._interval_entry(without_hud)
-        settingsLayout.addRow(QLabel(_("Import interval with HUD off:")), self.noHudIntervalEntry)
+        settingsLayout.addRow(QLabel(_("With HUD off:")), self.noHudIntervalEntry)
         self._interval_save_timer = QTimer(self)
         self._interval_save_timer.setSingleShot(True)
         self._interval_save_timer.setInterval(INTERVAL_SAVE_DELAY_MS)
