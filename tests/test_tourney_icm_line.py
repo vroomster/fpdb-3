@@ -131,6 +131,19 @@ def test_a_hand_that_cannot_be_rebuilt_keeps_its_result(stored) -> None:
     assert line.values == (-11.0,) and (line.priced, line.allins) == (0, 1)
 
 
+def test_the_luck_of_a_converted_tournament_is_taken_out_in_the_same_currency(stored) -> None:
+    db, config, _hand, tourney, players = stored
+    tourney_payouts.store_payouts(db, tourney, [5000, 3000, 2000])
+    hands = allin_hands(db, [players["Hero"]])
+    equity = fixed_equity(46, 54)
+
+    native = icm_line(db, [(tourney, 0.0)], hands, loader(db, config), equity_fn=equity)
+    converted = icm_line(db, [(tourney, 0.0)], hands, loader(db, config), equity_fn=equity, rates={tourney: 0.05})
+
+    assert native.values[0] != 0.0
+    assert converted.values[0] == pytest.approx(native.values[0] * 0.05)
+
+
 def test_a_multi_table_field_keeps_its_result(stored) -> None:
     db, config, _hand, tourney, players = stored
     tourney_payouts.store_payouts(db, tourney, [5000, 3000, 2000])

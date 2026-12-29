@@ -185,6 +185,7 @@ class TestEmptyDataPopups(unittest.TestCase):
         viewer.filters.getDates.return_value = ("2000-01-01", "2030-01-01")
         viewer.filters.getGames.return_value = []
         viewer.filters.getCurrencies.return_value = []
+        viewer.filters.chip_rates.return_value = {}
         viewer.filters.getNumHands.return_value = 0
         viewer.filters.get_limits_where_clause.return_value = "1=1"
 

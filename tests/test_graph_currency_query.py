@@ -29,6 +29,7 @@ def _make_viewer(executed: list[str]) -> GuiGraphViewer:
         display={"Games": False},
         get_limits_where_clause=lambda limits: "",
         getType=lambda: "ring",
+        in_usd=lambda query: query,
     )
     cursor = SimpleNamespace(
         execute=lambda tmp: executed.append(tmp),
@@ -91,6 +92,7 @@ def test_query_failure_rolls_back_and_does_not_propagate() -> None:
         display={"Games": False},
         get_limits_where_clause=lambda limits: "",
         getType=lambda: "ring",
+        in_usd=lambda query: query,
     )
 
     def _boom(_tmp):

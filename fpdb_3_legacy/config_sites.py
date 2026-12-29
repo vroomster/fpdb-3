@@ -159,6 +159,15 @@ class HeroProfile:
                 seen.add((site, alias))
                 self.links.append((site, alias))
 
+    @classmethod
+    def of_links(cls, name: str, links) -> HeroProfile:
+        """A profile that is in no configuration, of ``(site_name, alias)`` pairs."""
+        profile = cls.__new__(cls)
+        profile.name = name
+        profile.default = False
+        profile.links = list(dict.fromkeys(links))
+        return profile
+
     def aliases_by_site(self):
         """Return ``{site_name: [alias, ...]}`` for this profile."""
         out: dict[str, list[str]] = {}

@@ -410,7 +410,7 @@ class GuiSessionViewer(AutoLoadedTab, QSplitter):  # pylint: disable=too-many-in
         nametest = nametest.replace("L", "")
         nametest = nametest.replace(",)", ")")
         q = q.replace("<player_test>", nametest)
-        return q.replace("<ampersand_s>", "%s")
+        return self.filters.in_usd(q.replace("<ampersand_s>", "%s"))
 
     def generateDatasets(self, playerids, sitenos, games, currencies, limits, seats):
         q = self.build_session_query(playerids, sitenos, games, currencies, limits, seats)

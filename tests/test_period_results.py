@@ -337,6 +337,7 @@ def _filters(games=("holdem",), currencies=("USD",), seats=None):
         getCurrencies=lambda: list(currencies),
         getSeats=lambda: seats,
         display={"Games": True},
+        in_usd=lambda query: query,
     )
 
 

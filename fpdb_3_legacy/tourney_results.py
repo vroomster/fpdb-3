@@ -17,10 +17,12 @@ money figure, ROI and ITM, which would otherwise read it as a lost buy-in.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from typing import Any
+
+from fpdb_3_legacy.btc_prices import SWC_CURRENCY, SWC_SITE
 
 # Group-by modes of the results table.
 BY_DESCRIPTION = "description"
@@ -311,6 +313,34 @@ class Summary:  # pylint: disable=too-many-instance-attributes  # one running to
     @property
     def per_tourney(self) -> float | None:
         return self.net / self.known if self.known else None
+
+
+def in_usd(results: Iterable[TourneyResult], chip_rates: Mapping[str, float]) -> list[TourneyResult]:
+    """The results with SwC chips in dollars, at the rate of the UTC day each tournament started.
+
+    One without a start time, or of a day without a rate, stays in chips.
+    """
+    converted = []
+    for result in results:
+        rate = chip_rates.get(chip_day(result) or "")
+        if rate is not None:
+            result = replace(  # noqa: PLW2901
+                result,
+                currency="USD",
+                buy_in=result.buy_in * rate,
+                fee=result.fee * rate,
+                prize=None if result.prize is None else result.prize * rate,
+                bounties=result.bounties * rate,
+            )
+        converted.append(result)
+    return converted
+
+
+def chip_day(result: TourneyResult) -> str | None:
+    """The UTC day whose bitcoin price a SwC tournament is converted at; None for any other."""
+    if result.site != SWC_SITE or result.currency != SWC_CURRENCY or result.start is None:
+        return None
+    return result.start.date().isoformat()
 
 
 def summarize(results: Iterable[TourneyResult]) -> dict[str, Summary]:

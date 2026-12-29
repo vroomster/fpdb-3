@@ -65,8 +65,10 @@ from fpdb_3_legacy.tourney_results import (
     Group,
     Summary,
     TourneyResult,
+    chip_day,
     group_key,
     group_results,
+    in_usd,
     main_currency,
     result_from_row,
     running_curves,
@@ -828,6 +830,8 @@ class GuiTourneyPlayerStats(AutoLoadedTab, QSplitter):  # pylint: disable=too-ma
                 results.append(result_from_row(dict(zip(columns, row, strict=False))))
             except (KeyError, TypeError, ValueError) as exc:
                 log.warning(f"Tourney stats: skipped an unreadable row ({exc})")
+        if chip_days := {day for result in results if (day := chip_day(result)) is not None}:
+            results = in_usd(results, self.filters.chip_rates(chip_days))
         descriptor_values: dict[tuple[Any, ...], list[str]] = {}
         if results and self._grid_descriptors:
             keys = sorted({(result.tourney_type_id, result.player_id) for result in results})

@@ -99,12 +99,16 @@ def icm_line(
     *,
     cache: LuckCache | None = None,
     equity_fn: Callable[..., Any] | None = None,
+    rates: Mapping[int, float] | None = None,
 ) -> IcmLine:
     """The cumulative profit of ``results`` ((tournament id, profit in currency units), in graph order)
     with the luck of every priced all-in in ``hands`` (from :func:`allin_hands`) taken out.
 
     ``load_hand`` rebuilds a stored hand from its id (``Hand.hand_factory``), or None when it cannot.
+    ``rates`` is what one unit of a tournament's payouts is worth in its ``results``, where
+    they were converted to another currency.
     """
+    rates = rates or {}
     cache = {} if cache is None else cache
     values: list[float] = []
     total, priced, allins = 0.0, 0, 0
@@ -120,7 +124,7 @@ def icm_line(
                 luck, tourney_priced = _tourney_luck(db, tourney_id, tourney_hands, load_hand, cache, equity_fn)
             except Exception:  # noqa: BLE001 - one tournament's hands never take the line down
                 log.warning("ICM line: tournament %s could not be priced", tourney_id, exc_info=True)
-        total += profit - luck
+        total += profit - luck * rates.get(tourney_id, 1.0)
         values.append(total)
         priced += tourney_priced
         allins += len(tourney_hands)

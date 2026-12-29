@@ -57,6 +57,25 @@ never read is listed as **Unknown buy-in**, which is not the same as a **Freerol
 If a value you selected is no longer in the database, it drops out of the list and the selection is **not**
 widened to All.
 
+## All rooms
+
+With a name set in two rooms or more, the hero list also offers **All rooms (combined, in USD)**: your player in
+each room, read as one. The **Sites** boxes still choose which rooms count.
+
+SwC Poker is played in chips, one chip being one microbitcoin (1,000,000 chips = 1 bitcoin). In this view, and in
+a `[Profile]` you configured, SwC results are converted to dollars so they add up with the other rooms:
+
+- Each hand uses the bitcoin price of the day (UTC) it was played on, so past results do not move with the
+  market. A tournament uses the day it started. Today's price is refined until the day is over.
+- Big-blind figures and percentages are the same with or without the conversion.
+- A line above the results says when chips were converted, or that some could not be.
+- Hands from before 2019 stay in chips: SwC changed what a chip is worth in 2018.
+- Selecting SwC alone shows chips, as before. Other currencies, such as euros, are not converted.
+
+The daily prices come from Coinbase's public price list, without an account, and are kept in `btc_usd_daily.json`
+beside the configuration (under 100 KB). The request always covers the same dates for everybody and says nothing
+about you or your hands.
+
 ## Period
 
 **All history**, **Today**, **Last 7 days**, **This month**, **This year** or **Custom** (two dates and a
