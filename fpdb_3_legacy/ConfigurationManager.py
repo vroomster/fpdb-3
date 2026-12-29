@@ -86,12 +86,13 @@ class ConfigurationManager:
     # Changes requiring a full restart
     RESTART_REQUIRED_PATHS: ClassVar[list[str]] = [
         "database",  # Any database change
-        "import.interval",  # Import interval (thread timing)
         "import.callFpdbHud",  # HUD enable/disable
     ]
 
     # Changes that can be applied dynamically
     DYNAMIC_CHANGE_PATHS: ClassVar[list[str]] = [
+        "import.interval",  # Auto import interval with the HUD on
+        "import.intervalNoHud",  # Auto import interval with the HUD off
         "supported_sites.*.enabled",  # Site auto-import enable/disable
         "supported_sites.*.fav_seat",  # Favorite seats
         "supported_sites.*.screen_name",  # Screen name
@@ -438,17 +439,6 @@ class ConfigurationManager:
                 old_imp = old_config.imp
                 new_imp = new_config.imp
 
-                if hasattr(old_imp, "interval") and hasattr(new_imp, "interval"):
-                    if old_imp.interval != new_imp.interval:
-                        changes.append(
-                            ConfigChange(
-                                ChangeType.IMPORT_SETTINGS,
-                                "import.interval",
-                                old_imp.interval,
-                                new_imp.interval,
-                            ),
-                        )
-
                 if hasattr(old_imp, "callFpdbHud") and hasattr(new_imp, "callFpdbHud"):
                     if old_imp.callFpdbHud != new_imp.callFpdbHud:
                         changes.append(
@@ -459,6 +449,16 @@ class ConfigurationManager:
                                 new_imp.callFpdbHud,
                             ),
                         )
+
+            # Compare auto import intervals
+            try:
+                old_intervals = old_config.get_auto_import_intervals()
+                new_intervals = new_config.get_auto_import_intervals()
+                for name, old, new in zip(("interval", "intervalNoHud"), old_intervals, new_intervals, strict=True):
+                    if old != new:
+                        changes.append(ConfigChange(ChangeType.IMPORT_SETTINGS, f"import.{name}", old, new))
+            except CONFIG_ACCESS_ERRORS as e:
+                log.debug(f"Error comparing import intervals: {e}")
 
             # Compare import filters
             try:

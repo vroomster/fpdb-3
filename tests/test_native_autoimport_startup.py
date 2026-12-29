@@ -545,3 +545,72 @@ def test_changed_intervals_are_saved_once(desktop, qtbot, monkeypatch, leave):
     else:
         tab.shutdown_workers()
     save.assert_called_once_with(4, 30)
+
+
+def test_a_failed_interval_save_is_tried_again_on_close(desktop):
+    window, _options, _launch = desktop
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    save = window.config.set_auto_import_intervals
+    save.side_effect = OSError("disk full")
+    tab.hudIntervalEntry.setValue(4)
+    tab._save_intervals()
+    tab.show_intervals(9, 9)
+    assert tab.hudIntervalEntry.value() == 4, "what is not saved yet stays"
+
+    save.side_effect = None
+    tab.shutdown_workers()
+    assert save.call_count == 2
+    tab._save_pending_intervals()
+    assert save.call_count == 2
+
+
+def test_closing_the_tab_cancels_an_injection_before_saving(desktop, monkeypatch):
+    window, _options, _launch = desktop
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    order = []
+    monkeypatch.setattr(tab, "_cancel_swc_attach", lambda: order.append("cancel"))
+    monkeypatch.setattr(tab, "stop_hud", lambda: order.append("HUD"))
+    window.config.set_auto_import_intervals.side_effect = lambda *_a: order.append("save")
+    tab.hudIntervalEntry.setValue(4)
+    tab.shutdown_workers()
+    assert order == ["cancel", "HUD", "save"]
+
+
+def test_loading_the_profile_keeps_the_import_tab_on_the_same_configuration(desktop, monkeypatch):
+    window, options, _launch = desktop
+    options.config = options.dbname = None
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    old = window.config
+    tab.hudIntervalEntry.setValue(4)
+    new = MagicMock(file_error=None, example_copy=False, wrongConfigVersion=False, config_reference_errors=[])
+    new.get_auto_import_intervals.return_value = (4, 90)
+    new.get_db_parameters.return_value = {"db-server": "sqlite"}
+    load = MagicMock(side_effect=lambda **_k: old.set_auto_import_intervals.assert_called_once_with(4, 60) or new)
+    monkeypatch.setattr(GuiAutoImport.Configuration, "Config", load)
+    window.display_config_created_dialogue = False
+    window._configured_log_dir = new.dir_log
+    window.lock = MagicMock()
+    window.db = MagicMock(wrongDbVersion=False)
+    monkeypatch.setattr(window, "validate_config", MagicMock())
+    window.load_profile()
+    assert tab.config is window.config is new
+    assert tab.noHudIntervalEntry.value() == 90
+
+
+def test_a_reloaded_interval_is_used_at_once(desktop):
+    from fpdb_3_legacy.AutoImportConfigObserver import AutoImportConfigObserver
+    from fpdb_3_legacy.ConfigurationManager import ChangeType, ConfigChange
+
+    window, _options, _launch = desktop
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    tab.startButton.setChecked(True)
+    observer = AutoImportConfigObserver(tab)
+    for name, seconds in (("interval", 7), ("intervalNoHud", 70)):
+        assert observer.on_config_change(ConfigChange(ChangeType.IMPORT_SETTINGS, f"import.{name}", 5, seconds))
+    assert (tab.hudIntervalEntry.value(), tab.noHudIntervalEntry.value()) == (7, 70)
+    assert tab.importtimer.interval() == 70_000
+    assert not tab._intervals_unsaved

@@ -1997,6 +1997,11 @@ class fpdb(QMainWindow):
         - self.config
         - self.db.
         """
+        # The file is about to be read: what a tab has yet to save goes in first.
+        import_tabs = [thread for thread in self.threads if isinstance(thread, GuiAutoImport.GuiAutoImport)]
+        for tab in import_tabs:
+            tab._save_pending_intervals()
+
         # Load the configuration
         self.config = Configuration.Config(file=options.config, dbname=options.dbname)
         if self.config.file_error:
@@ -2067,6 +2072,9 @@ class fpdb(QMainWindow):
                     self.info_box("Configuration upgraded", [f"Backup saved to {backup}"])
                 except (OSError, ValueError) as exc:
                     self.warning_box(f"Configuration upgrade failed: {exc}")
+
+        for tab in import_tabs:
+            tab.follow_config(self.config)
 
         # Set up application settings
         self.settings = {}

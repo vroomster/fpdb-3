@@ -117,3 +117,57 @@ def test_check_pending_changes_sees_stat_set_edits(manager) -> None:
     changes = m.detect_changes_from_saved_state(editor)
 
     assert any(c.path.startswith("stat_sets.") for c in changes)
+
+
+def test_import_intervals_reload_without_a_restart(manager) -> None:
+    m, cfg_path = manager
+    Conf.Config(file=str(cfg_path)).set_auto_import_intervals(7, 70)
+
+    changes = m._identify_changes(m.get_config(), Conf.Config(file=str(cfg_path)))
+    assert [(c.path, c.new_value) for c in changes] == [("import.interval", 7), ("import.intervalNoHud", 70)]
+    success, _message, restart = m.reload_config()
+
+    assert (success, restart) == (True, [])
+    assert m.get_config().get_auto_import_intervals() == (7, 70)
+
+
+def test_saving_intervals_keeps_what_the_hud_wrote(manager) -> None:
+    _m, cfg_path = manager
+    config = Conf.Config(file=str(cfg_path))
+    config.db_selected = selected = list(config.supported_databases)[-1]
+    hud = Conf.Config(file=str(cfg_path))
+    _first_ss(hud.doc).setAttribute("rows", "9")
+    hud.save()
+
+    config.set_auto_import_intervals(7, 70)
+
+    saved = Conf.Config(file=str(cfg_path))
+    assert _first_ss(saved.doc).getAttribute("rows") == "9"
+    assert saved.get_auto_import_intervals() == (7, 70)
+    assert config.db_selected == selected
+
+
+def test_intervals_are_not_saved_over_a_file_that_cannot_be_read(manager) -> None:
+    _m, cfg_path = manager
+    config = Conf.Config(file=str(cfg_path))
+    before = config.get_auto_import_intervals()
+    cfg_path.write_text("<half a file")
+
+    with pytest.raises(OSError, match="could not be read"):
+        config.set_auto_import_intervals(7, 70)
+    assert cfg_path.read_text() == "<half a file"
+    assert config.get_auto_import_intervals() == before
+
+
+def test_a_failed_interval_save_leaves_the_intervals_as_they_were(manager, monkeypatch) -> None:
+    _m, cfg_path = manager
+    config = Conf.Config(file=str(cfg_path))
+    before = config.get_auto_import_intervals()
+
+    def fail() -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(config, "save", fail)
+    with pytest.raises(OSError, match="disk full"):
+        config.set_auto_import_intervals(7, 70)
+    assert config.get_auto_import_intervals() == before

@@ -28,6 +28,18 @@ from fpdb_3_legacy.loggingFpdb import get_logger
 
 log = get_logger("configuration")
 
+# The auto import intervals accepted, in seconds.
+MIN_IMPORT_INTERVAL = 1
+MAX_IMPORT_INTERVAL = 3600
+
+
+def import_interval(seconds: int | str | None, default: int = 10) -> int:
+    """Return an auto import interval within the accepted range, or the default for what is not a number."""
+    try:
+        return min(MAX_IMPORT_INTERVAL, max(MIN_IMPORT_INTERVAL, int(seconds)))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
 
 class HHC:
     def __init__(self, node) -> None:
@@ -143,24 +155,32 @@ class ConfigImportMixin(ConfigBase):
 
         The second is the first until it has been set.
         """
-
-        def seconds(name: str, default: int) -> int:
-            try:
-                return max(1, int(getattr(self.imp, name, "")))
-            except (TypeError, ValueError):
-                return default
-
-        with_hud = seconds("interval", 10)
-        return with_hud, seconds("intervalNoHud", with_hud)
+        with_hud = import_interval(getattr(self.imp, "interval", None))
+        return with_hud, import_interval(getattr(self.imp, "intervalNoHud", None), with_hud)
 
     def set_auto_import_intervals(self, with_hud: int, without_hud: int) -> None:
-        """Set the seconds between auto imports with the HUD on and with it off, and save."""
-        self.imp.interval = str(with_hud)
-        self.imp.intervalNoHud = str(without_hud)
+        """Set the seconds between auto imports with the HUD on and with it off, and save.
+
+        Raises OSError, with the intervals as they were, when they cannot be saved.
+        """
+        # The HUD writes its layouts to the same file from its own process.
+        if not self.refresh_from_disk():
+            msg = f"{self.file} changed on disk and could not be read again"
+            raise OSError(msg)
+        previous = (self.imp.interval, self.imp.intervalNoHud)
+        self._set_interval_attributes(str(import_interval(with_hud)), str(import_interval(without_hud)))
+        try:
+            self.save()
+        except OSError:
+            self._set_interval_attributes(*previous)
+            raise
+
+    def _set_interval_attributes(self, with_hud: str, without_hud: str) -> None:
+        self.imp.interval = with_hud
+        self.imp.intervalNoHud = without_hud
         imp_node = cx.find_all(self.doc, "import")[-1]
-        cx.set_attr(imp_node, "interval", self.imp.interval)
-        cx.set_attr(imp_node, "intervalNoHud", self.imp.intervalNoHud)
-        self.save()
+        cx.set_attr(imp_node, "interval", with_hud)
+        cx.set_attr(imp_node, "intervalNoHud", without_hud)
 
     def get_import_parameters(self):
         imp = {}

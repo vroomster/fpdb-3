@@ -359,6 +359,7 @@ def test_an_import_setting_that_was_never_written_falls_back(config) -> None:
         ({"interval": "5", "intervalNoHud": "60"}, (5, 60)),
         ({"interval": "", "intervalNoHud": "often"}, (10, 10)),
         ({"interval": "0", "intervalNoHud": "-3"}, (1, 1)),
+        ({"interval": "3601", "intervalNoHud": "99999"}, (3600, 3600)),
         ({}, (10, 10)),
     ],
 )

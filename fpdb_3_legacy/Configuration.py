@@ -1276,6 +1276,21 @@ class Config(
         """
         return _file_fingerprint(self.file) != getattr(self, "_loaded_file_fingerprint", None)
 
+    def refresh_from_disk(self) -> bool:
+        """Read the file again if another process wrote it; False if it could not be read.
+
+        The database in use stays selected: changing it takes a restart, and it
+        may come from the command line rather than from the file.
+        """
+        if not self.changed_on_disk():
+            return True
+        db_selected = self.db_selected
+        if self.reload() is False:
+            return False
+        if db_selected in self.supported_databases:
+            self.db_selected = db_selected
+        return True
+
     def stat_set_signature(self, name: str) -> str | None:
         """The XML of one HUD profile, or None if the file has no such <ss>.
 

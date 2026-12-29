@@ -608,10 +608,22 @@ def test_run_headless_follows_the_hud_with_its_interval(monkeypatch):
 
     def next_cycle(seconds):
         waits.append(seconds)
-        process.poll.return_value = 3  # the HUD goes away
-        if len(waits) == 2:
+        if len(waits) == 7:  # two seconds into the second wait
+            process.poll.return_value = 3  # the HUD goes away
+        elif len(waits) == 9:
             raise KeyboardInterrupt
 
     monkeypatch.setattr(GuiAutoImport.time, "sleep", next_cycle)
     gui.run_headless()
-    assert waits == [5, 60]
+    assert waits == [1] * 7 + [58, 60]
+    assert gui.importer.runUpdated.call_count == 3
+
+
+def test_run_headless_keeps_its_interval_within_the_accepted_range(monkeypatch):
+    from fpdb_3_legacy import GuiAutoImport
+
+    gui = _make_gui(_make_settings(MagicMock()), _make_config())
+    sleep = MagicMock(side_effect=KeyboardInterrupt)
+    monkeypatch.setattr(GuiAutoImport.time, "sleep", sleep)
+    gui.run_headless(interval=99999, launch_hud=False)
+    sleep.assert_called_once_with(3600)
