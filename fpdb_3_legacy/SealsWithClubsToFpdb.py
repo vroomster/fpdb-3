@@ -178,6 +178,8 @@ class SealsWithClubs(HandHistoryConverter):
         re.MULTILINE,
     )
 
+    re_TimeZone = re.compile(r"\d:\d+:\d+\s+(?P<TZ>[A-Z]{2,5})\b")
+
     # Player-dependent regexes. These defaults match a name of any shape;
     # compilePlayerRegexs swaps in versions built from the escaped seat names.
     re_PostSB = _DEFAULT_PLAYER_REGEXES["re_PostSB"]
@@ -456,9 +458,12 @@ class SealsWithClubs(HandHistoryConverter):
                     datetimestr,
                     "%Y-%m-%d %H:%M:%S",
                 )
+                # The header names its zone, and the room writes UTC. Read as
+                # Eastern time, every hand was stored four or five hours late.
+                zone = self.re_TimeZone.search(info[key])
                 hand.startTime = HandHistoryConverter.changeTimezone(
                     hand.startTime,
-                    "ET",
+                    zone.group("TZ") if zone else "UTC",
                     "UTC",
                 )
             if key == "HID":
