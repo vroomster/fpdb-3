@@ -147,6 +147,38 @@ def test_prices_do_not_apply_edits_the_user_has_not_applied(qtbot, fresh_db, two
     assert "refresh" in filters.applied_chips()[-1].text
 
 
+def test_prices_do_not_apply_a_pending_all_players_box(qtbot, fresh_db, two_rooms, updater) -> None:
+    filters = Filters(fresh_db, {"Heroes": True, "Sites": True, "Button1": True, "GroupsAll": True})
+    qtbot.addWidget(filters)
+    filters.apply_button = 1
+    loads = []
+
+    def load() -> None:
+        request = filters.mark_applied()
+        loads.append(filters.chip_rates({DAY}))
+        filters.mark_displayed(request)
+
+    filters.registerButton1Callback(load)
+    choose_all_rooms(filters)
+    filters.Button1.click()
+    filters.cbGroups["allplayers"].setChecked(True)
+
+    updater.started[0].run()
+
+    assert loads == [{}]
+    assert "refresh" in filters.applied_chips()[-1].text
+
+
+def test_choosing_all_rooms_during_a_load_checks_every_room(qtbot, fresh_db, two_rooms) -> None:
+    filters = make_filters(qtbot, fresh_db)
+    filters.update_filters_for_hero()
+    filters.mark_applied()  # still loading the single room
+
+    choose_all_rooms(filters)
+
+    assert all(filters.cbSites[site].isChecked() for site in two_rooms)
+
+
 def test_the_same_prices_do_not_load_the_report_again(qtbot, fresh_db, two_rooms, updater) -> None:
     updater.book.rates[DAY] = 0.05
     filters = make_filters(qtbot, fresh_db)

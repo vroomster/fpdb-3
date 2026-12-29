@@ -108,14 +108,15 @@ class PriceBook:
             log.warning("The bitcoin prices could not be stored", exc_info=True)
 
     def price(self, day: date) -> float | None:
-        """The closing price of ``day``, or None: before 2019, or without a final price.
+        """The closing price of ``day``, or None: before 2019, in the future, or without a final price.
 
         Only today, which has not closed yet, takes the latest price there is.
         """
-        if day < FIRST_DAY:
+        today = self._today()
+        if not FIRST_DAY <= day <= today:
             return None
         with self._lock:
-            if day < self._today():
+            if day < today:
                 final = self._fetched_on is not None and day < self._fetched_on
                 return self._prices.get(day) if final else None
             for back in range(_BORROW_DAYS + 1):
@@ -184,6 +185,10 @@ class PriceBook:
             log.warning("The bitcoin price download was empty")
             return False
         with self._lock:
+            # A price read before its day was over must not pass for its close if this download
+            # left the day out.
+            if self._fetched_on is not None:
+                self._prices = {day: price for day, price in self._prices.items() if day < self._fetched_on}
             self._prices.update(found)
             self._fetched_on = today
             self._save()

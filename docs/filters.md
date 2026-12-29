@@ -67,6 +67,7 @@ a `[Profile]` you configured, SwC results are converted to dollars so they add u
 
 - Each hand uses the bitcoin price of the day (UTC) it was played on, so past results do not move with the
   market. A tournament uses the day it started. Today's price is refined until the day is over.
+- Tournaments bought in with chips keep their chip buy-in as the name of their row in the **By buy-in** view.
 - Big-blind figures and percentages are the same with or without the conversion.
 - A line above the results says when chips were converted, or that some could not be: a hand is only converted at
   the final price of its own day. Those stay in chips, on rows of their own, and no curve adds the two up.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import weakref
+from dataclasses import replace
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
@@ -13,7 +14,7 @@ from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QWidget
 
 from fpdb_3_legacy import GuiTourneyPlayerStats as module
-from fpdb_3_legacy.tourney_results import BY_BUYIN, BY_DATE, BY_DESCRIPTION, BY_TOURNAMENT, TourneyResult
+from fpdb_3_legacy.tourney_results import BY_BUYIN, BY_DATE, BY_DESCRIPTION, BY_TOURNAMENT, TourneyResult, in_usd
 
 pytestmark = [pytest.mark.qt, pytest.mark.disposes_windows]
 
@@ -286,3 +287,19 @@ def test_a_deferred_theme_refresh_does_not_keep_a_disposed_page_alive(qtbot) -> 
     gc.collect()
 
     assert page_ref() is None, "the queued theme refresh retained the disposed page"
+
+
+def test_a_drill_down_stays_open_when_its_chips_become_dollars(tab, monkeypatch) -> None:
+    chips = [replace(result, site="SealsWithClubs", currency="mBTC") for result in RESULTS]
+    tab.results = chips
+    tab._render()
+    tab.drill_into((1, 7, "mBTC"))
+    monkeypatch.setattr(tab.filters, "mark_displayed", lambda _request: True, raising=False)
+    monkeypatch.setattr(tab, "_load", lambda: (in_usd(chips, {"2026-06-20": 0.05, "2026-06-21": 0.05}), {}))
+
+    tab.refreshStats()
+
+    assert [scope.key for scope in tab._scopes] == [(1, 7, "USD")]
+    assert tab.proxy.rowCount() == 3
+    tab.go_back()
+    assert tab._selected_key() == (1, 7, "USD")

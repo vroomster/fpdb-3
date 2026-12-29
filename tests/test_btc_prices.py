@@ -75,6 +75,24 @@ def test_only_today_borrows_a_price(tmp_path) -> None:
     assert book.needs_update(["2026-12-28"])
 
 
+def test_a_price_read_during_its_day_never_becomes_the_close(tmp_path) -> None:
+    today = [date(2026, 12, 20)]
+    market = Market()
+    market_with_gap = lambda url: [row for row in market(url) if row[0] != GAP or today[0] < TODAY]  # noqa: E731
+    book = PriceBook(tmp_path / "p.json", reader=market_with_gap, today=lambda: today[0])
+    assert book.update()
+    assert book.chip_rates(["2026-12-20"]) == {"2026-12-20": 0.05}
+    today[0] = TODAY
+    assert book.update()
+    assert book.chip_rates(["2026-12-20"]) == {}
+
+
+def test_a_day_to_come_has_no_price(tmp_path) -> None:
+    book = PriceBook(tmp_path / "p.json", reader=Market(), today=lambda: TODAY)
+    book.update()
+    assert book.chip_rates(["2026-12-30"]) == {}
+
+
 def test_a_day_missing_from_a_download_is_asked_again_once_a_day(tmp_path) -> None:
     path = tmp_path / "p.json"
     days = [FIRST_DAY + timedelta(days=n) for n in range((TODAY - FIRST_DAY).days)]

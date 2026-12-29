@@ -432,6 +432,7 @@ class Filters(QWidget):
         self._usd_note = ""  # how the load in progress reads SwC chips; empty when it has none to convert
         self._usd_load: _ChipLoad | None = None
         self._watching_prices = False
+        self._load_players: tuple[list[str], int] = ([], 0)
         self.cbSites: dict[str, QCheckBox] = {}
         self.cbGames: dict[str, QCheckBox] = {}
         self.cbLimits: dict[str, QCheckBox] = {}
@@ -1251,9 +1252,14 @@ class Filters(QWidget):
             window = self._state_window(state)
         request = self.controller.apply(state=state, hero=hero, window=window, hero_data=hero_data)
         self._usd_note, self._usd_load = "", None  # set again by the load, if it reads chips
+        self._load_players = self._players_read()
         self.last_request = request
         self._load_chips = (request.generation, tuple(self.describe_population(state, hero)))
         return request
+
+    def _players_read(self) -> tuple[list[str], int]:
+        """Whose hands the report reads, and from how many: what the captured state leaves out."""
+        return self.getGroups(), self.getNumHands()
 
     def _state_window(self, state: FilterState) -> tuple[str, str] | None:
         """The date window the population ``state`` covers, its relative preset read now.
@@ -1812,7 +1818,10 @@ class Filters(QWidget):
 
     def get_selected_hero_profile(self):
         """Return the selected multiroom :class:`HeroProfile`, or ``None``."""
-        data, _text = self._hero_selection()
+        return self._profile_of(self._hero_selection()[0])
+
+    def _profile_of(self, data: Any):
+        """The multiroom profile a hero item's data stands for, or ``None``."""
         if data == ALL_ROOMS:
             return self.all_rooms
         if isinstance(data, tuple) and data and data[0] == "profile":
@@ -1892,7 +1901,8 @@ class Filters(QWidget):
         if shown is None or button is None or not button.isEnabled():
             return
         self._sync_draft()
-        if self._current_hero_data() != shown.hero_data or self.controller.draft != shown.state:
+        edited = self._current_hero_data() != shown.hero_data or self.controller.draft != shown.state
+        if edited or self._players_read() != self._load_players:
             self._show_usd_note(_("Bitcoin prices are ready: refresh to see SwC chips in USD"))
             return
         button.click()
@@ -3063,7 +3073,7 @@ class Filters(QWidget):
                 self.update_positions_for_hero(selected_hero, selected_site)
                 self.update_currencies_for_hero(selected_hero, selected_site)
                 self.update_tourney_filters_for_hero(selected_hero, selected_site)
-            elif (profile := self.get_selected_hero_profile()) is not None:
+            elif (profile := self._profile_of(data)) is not None:
                 self.update_sites_for_profile(profile)
         self._reload_presets()  # what the game and stake lists offer decides the shipped list
         # Reached on every hero change too, not just the first: the six updates

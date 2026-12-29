@@ -12,7 +12,7 @@ import pytest
 from fpdb_3_legacy.sql_queries_cash_profit import cash_profit_queries, period_results_queries
 from fpdb_3_legacy.sql_queries_player_detailed import player_detailed_report_queries
 from fpdb_3_legacy.sql_queries_session_stats import session_stats_queries
-from fpdb_3_legacy.tourney_results import TourneyResult, chip_day, summarize
+from fpdb_3_legacy.tourney_results import BY_BUYIN, TourneyResult, chip_day, group_results, summarize
 from fpdb_3_legacy.tourney_results import in_usd as tourneys_in_usd
 from fpdb_3_legacy.usd_conversion import chip_days_query, in_usd
 
@@ -133,6 +133,18 @@ def test_detailed_stats_convert_each_day_at_its_own_price(db) -> None:
     assert rows["SealsWithClubs", "mBTC"]["net"] == 300.0
 
 
+def test_the_chips_of_a_tournament_hand_are_not_converted(db) -> None:
+    query = in_usd(_fill(player_detailed_report_queries("sqlite")["playerDetailedStats"]), RATES, SQLITE)
+    before = {row["net"] for row in _rows(db, query) if row["currency"] == "USD"}
+    db.executescript("""
+        INSERT INTO Gametypes VALUES (3, 23, 'mBTC', 'tour', 'hold', 'holdem', 'nl', 1000, 0, 0);
+        INSERT INTO Hands VALUES (5, 3, '2026-12-28 11:00:00', 6);
+        INSERT INTO HandsPlayers (handId, playerId, totalProfit, allInEV, rake, splashWinnings, tourneysPlayersId)
+        VALUES (5, 2, 50000, 50000, 0, 0, 9);
+    """)
+    assert {row["net"] for row in _rows(db, query) if row["currency"] == "USD"} == before
+
+
 def test_graph_sessions_and_calendar_read_the_same_dollars(db) -> None:
     graph = _fill(cash_profit_queries()["getRingProfitAllHandsPlayerIdSiteInDollars"])
     by_hand = {row[0]: (row[1], row[5]) for row in db.execute(in_usd(graph, RATES, SQLITE))}
@@ -195,3 +207,12 @@ def test_tournaments_are_converted_by_the_day_they_started() -> None:
     assert totals["mBTC"].count == 1
     assert [chip_day(result) for result in (_tourney(), other_room, undated)] == ["2026-12-28", None, None]
     assert tourneys_in_usd([_tourney(prize=None)], RATES)[0].prize is None
+
+
+def test_a_chip_buy_in_level_is_one_row_whatever_the_day_it_was_played() -> None:
+    later = _tourney(tourney_id=2, start=datetime(2026, 12, 29, 20, 0))
+    native = _tourney(tourney_id=3, site="WinningPoker", currency="USD", buy_in=5.0, fee=0.5)
+    rates = {"2026-12-28": 0.05, "2026-12-29": 0.06}
+    groups = group_results(BY_BUYIN, tourneys_in_usd([_tourney(), later, native], rates))
+    assert [group.key for group in groups] == [("USD", 110.0, "mBTC"), ("USD", 5.5)]
+    assert groups[0].summary.cost == pytest.approx(110 * 0.05 + 110 * 0.06)

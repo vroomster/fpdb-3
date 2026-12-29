@@ -84,9 +84,10 @@ def in_usd(query: str, rates: Mapping[str, float], backend: int) -> str:
     query = _READ_CURRENCY.sub("<currency>", query)
     query = _GROUP_BY.sub(lambda match: f"{match.group()}, <currency>", query)
     query = query.replace("<currency>", _CURRENCY).replace("<played>", "gt.currency")
+    # Cash hands only: the chips of a tournament hand are not money won or lost.
     rates_join = (
         f"{join.group()}\n LEFT JOIN ({_rates_table(rates)}) fx"
-        f" ON (fx.day = {day_sql(backend)} AND gt.currency = '{SWC_CURRENCY}'"
+        f" ON (fx.day = {day_sql(backend)} AND gt.type = 'ring' AND gt.currency = '{SWC_CURRENCY}'"
         f" AND gt.siteId IN (SELECT id FROM Sites WHERE name = '{SWC_SITE}'))"
     )
     return _GAMETYPES_JOIN.sub(lambda _match: rates_join, query, count=1)

@@ -114,6 +114,8 @@ class TourneyResult:  # pylint: disable=too-many-instance-attributes  # one colu
     knockout: bool = False
     re_entry: bool = False
     sng: bool = False
+    #: The buy-in and fee in chips, of a result converted to dollars.
+    chips_cost: float | None = None
 
     @property
     def known(self) -> bool:
@@ -331,6 +333,7 @@ def in_usd(results: Iterable[TourneyResult], chip_rates: Mapping[str, float]) ->
                 fee=result.fee * rate,
                 prize=None if result.prize is None else result.prize * rate,
                 bounties=result.bounties * rate,
+                chips_cost=result.cost,
             )
         converted.append(result)
     return converted
@@ -409,6 +412,9 @@ def group_key(mode: str, result: TourneyResult) -> tuple[Any, ...]:
         # The currency last: SwC tournaments of one type can be in dollars or left in chips.
         return (result.tourney_type_id, result.player_id, result.currency)
     if mode == BY_BUYIN:
+        if result.chips_cost is not None:
+            # The level that was played, whatever a bitcoin was worth that day.
+            return (result.currency, round(result.chips_cost, 2), SWC_CURRENCY)
         return (result.currency, round(result.cost, 2))
     if mode == BY_DATE:
         day = result.local_day

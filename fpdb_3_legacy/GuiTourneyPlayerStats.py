@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import sys
 import weakref
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from time import time
 from typing import Any
 
@@ -66,6 +67,7 @@ from fpdb_3_legacy.tourney_results import (
     Summary,
     TourneyResult,
     chip_day,
+    filter_results,
     group_key,
     group_results,
     in_usd,
@@ -164,6 +166,19 @@ class _Scope:
     # The row search of that view, put back when the step is left: it was
     # typed against its rows, which the tournaments below need not share.
     search: str = ""
+
+
+def _converted_key(
+    scope: _Scope, previous: list[TourneyResult], results: list[TourneyResult]
+) -> tuple[Any, ...] | None:
+    """The row now holding most of the chip tournaments of ``scope``, once they are in dollars."""
+    entries = {(result.tourney_id, result.player_id) for result in previous if is_in_chips(result)}
+    keys = Counter(
+        group_key(scope.mode, result)
+        for result in results
+        if result.chips_cost is not None and (result.tourney_id, result.player_id) in entries
+    )
+    return keys.most_common(1)[0][0] if keys else None
 
 
 @dataclass(frozen=True)
@@ -774,21 +789,24 @@ class GuiTourneyPlayerStats(AutoLoadedTab, QSplitter):  # pylint: disable=too-ma
             self.db.rollback()
             return
 
-        self.results = results
+        previous, self.results = self.results, results
         self._descriptor_values = descriptor_values
         # Keep the drill-down when its group is still there after the reload.
         kept: list[_Scope] = []
         scoped = results
         for scope in self._scopes:
-            narrowed = [result for result in scoped if group_key(scope.mode, result) == scope.key]
+            previous = filter_results(previous, scope.mode, scope.key)
+            narrowed = filter_results(scoped, scope.mode, scope.key)
+            if not narrowed and (key := _converted_key(scope, previous, scoped)) is not None:
+                scope = replace(scope, key=key)  # noqa: PLW2901
+                narrowed = filter_results(scoped, scope.mode, key)
             if not narrowed:
                 break
             kept.append(scope)
             scoped = narrowed
-        if len(kept) != len(self._scopes):
-            self._scopes = kept
-            if not kept:
-                self.group_mode = BY_DESCRIPTION
+        if not kept and self._scopes:
+            self.group_mode = BY_DESCRIPTION
+        self._scopes = kept
         self._render()
         self.filters.mark_displayed(request)
         log.info(f"Tourney stats page displayed in {time() - start:4.2f} seconds ({len(results)} results)")
@@ -1148,7 +1166,9 @@ class GuiTourneyPlayerStats(AutoLoadedTab, QSplitter):  # pylint: disable=too-ma
     def _group_label(self, mode: str, group: Group) -> tuple[str, Any]:
         """The text and sort value of a group's first cell."""
         if mode == BY_BUYIN:
-            currency, cost = group.key
+            currency, cost, *played = group.key
+            if played:  # converted: named by its chips, sorted among the others by its dollars
+                return format_currency(cost, played[0]), group.results[0].cost
             return format_currency(cost, currency), float(cost)
         if mode == BY_DATE:
             day, _currency = group.key
