@@ -34,6 +34,7 @@ def _make_settings(lock):
 def _make_config(interval=5):
     config = MagicMock()
     config.get_import_parameters.return_value = {"interval": str(interval)}
+    config.get_auto_import_intervals.return_value = (interval, interval)
     config.get_supported_sites.return_value = []
     config.get_db_parameters.return_value = {}
     return config
@@ -593,3 +594,24 @@ def test_run_headless_sends_hands_only_to_its_own_hud(monkeypatch):
     monkeypatch.setattr(GuiAutoImport.time, "sleep", next_cycle)
     assert gui.run_headless(interval=1) == 0
     assert sent_to_hud == [False, True, False]
+
+
+def test_run_headless_follows_the_hud_with_its_interval(monkeypatch):
+    from fpdb_3_legacy import GuiAutoImport
+
+    gui = _make_gui(_make_settings(MagicMock()), _make_config())
+    gui.config.get_auto_import_intervals.return_value = (5, 60)
+    process = MagicMock(pid=1)
+    process.poll.return_value = None
+    gui._launch_hud = MagicMock(side_effect=lambda: setattr(gui, "pipe_to_hud", process))
+    waits = []
+
+    def next_cycle(seconds):
+        waits.append(seconds)
+        process.poll.return_value = 3  # the HUD goes away
+        if len(waits) == 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(GuiAutoImport.time, "sleep", next_cycle)
+    gui.run_headless()
+    assert waits == [5, 60]

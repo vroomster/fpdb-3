@@ -55,6 +55,7 @@ def desktop(app, monkeypatch):
             self.settings["global_lock"].acquire.return_value = True
             self.config = MagicMock()
             self.config.get_import_parameters.return_value = {"interval": "5"}
+            self.config.get_auto_import_intervals.return_value = (5, 60)
             self.sql = None
 
     window = Desktop()
@@ -497,3 +498,50 @@ def test_hands_queued_for_a_hud_that_is_gone_are_dropped():
     GuiAutoImport.AutoImportThread(importer, lock).run()
     importer.close_hud_sender.assert_called_once()
     assert not lock.locked()
+
+
+def test_the_import_interval_follows_the_hud(desktop):
+    window, _options, launch = desktop
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    tab.startButton.setChecked(True)
+    timer = tab.importtimer
+    assert (timer.isActive(), timer.interval()) == (True, 60_000)
+
+    tab.hudButton.setChecked(True)
+    assert timer.interval() == 5_000
+    tab.hudIntervalEntry.setValue(3)
+    tab.noHudIntervalEntry.setValue(120)
+    assert timer.interval() == 3_000, "a change applies at once, and only the one in use"
+
+    tab.hudButton.setChecked(False)
+    assert timer.interval() == 120_000
+    tab.pipe_to_hud.poll.return_value = 0
+    tab._check_hud_process()
+
+    launch.side_effect = OSError("HUD unavailable")
+    tab.hudButton.setChecked(True)
+    assert timer.interval() == 120_000
+    assert tab.importtimer is timer
+    assert timer.isActive()
+
+
+@pytest.mark.parametrize("leave", [None, "close the tab", "quit"])
+def test_changed_intervals_are_saved_once(desktop, qtbot, monkeypatch, leave):
+    window, _options, _launch = desktop
+    window.db = None
+    window.quitting = False
+    monkeypatch.setattr(GuiAutoImport, "INTERVAL_SAVE_DELAY_MS", 50 if leave is None else 60_000)
+    window.tab_auto_import(None)
+    tab = window.threads[0]
+    save = window.config.set_auto_import_intervals
+    tab.hudIntervalEntry.setValue(4)
+    tab.noHudIntervalEntry.setValue(30)
+    save.assert_not_called()
+    if leave is None:
+        qtbot.waitUntil(lambda: save.called)
+    elif leave == "quit":
+        window.cleanup()
+    else:
+        tab.shutdown_workers()
+    save.assert_called_once_with(4, 30)

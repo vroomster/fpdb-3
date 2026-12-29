@@ -89,6 +89,13 @@ STOP_WAIT_MS = 5000
 # that failed to start, crashed or was closed from its own window.
 HUD_POLL_MS = 250
 
+# The longest auto import interval offered, in seconds.
+MAX_INTERVAL_SECONDS = 3600
+
+# How long after the last change the intervals are saved, so that stepping
+# through values writes the configuration once.
+INTERVAL_SAVE_DELAY_MS = 1000
+
 # How long a HUD asked to quit is given: it may be waiting up to five seconds
 # for a hand bookmark to be written.
 HUD_QUIT_WAIT_SECONDS = 8
@@ -670,11 +677,15 @@ class GuiAutoImport(QWidget):
         settingsGroup.setLayout(settingsLayout)
         mainLayout.addWidget(settingsGroup)
 
-        self.intervalEntry = QSpinBox()
-        self.intervalEntry.setValue(
-            int(self.config.get_import_parameters().get("interval")),
-        )
-        settingsLayout.addRow(QLabel(_("Time between imports (seconds):")), self.intervalEntry)
+        with_hud, without_hud = self.config.get_auto_import_intervals()
+        self.hudIntervalEntry = self._interval_entry(with_hud)
+        settingsLayout.addRow(QLabel(_("Import interval with HUD on:")), self.hudIntervalEntry)
+        self.noHudIntervalEntry = self._interval_entry(without_hud)
+        settingsLayout.addRow(QLabel(_("Import interval with HUD off:")), self.noHudIntervalEntry)
+        self._interval_save_timer = QTimer(self)
+        self._interval_save_timer.setSingleShot(True)
+        self._interval_save_timer.setInterval(INTERVAL_SAVE_DELAY_MS)
+        self._interval_save_timer.timeout.connect(self._save_intervals)
 
         # --- Log Group ---
         logGroup = QGroupBox(_("Log"))
@@ -725,6 +736,54 @@ class GuiAutoImport(QWidget):
         self._update_hud_status()
 
         self.addText(_("Auto Import Ready.\n"), "info")
+
+    def _interval_entry(self, seconds: int) -> QSpinBox:
+        """A field for an import interval, which takes effect at once and is saved shortly after."""
+        entry = QSpinBox()
+        entry.setRange(1, MAX_INTERVAL_SECONDS)
+        entry.setSuffix(_(" seconds"))
+        # Typing 30 must not import every 3 seconds on the way.
+        entry.setKeyboardTracking(False)
+        entry.setValue(seconds)
+        entry.valueChanged.connect(self._interval_changed)
+        return entry
+
+    def _interval_changed(self) -> None:
+        self._apply_interval()
+        self._interval_save_timer.start()
+
+    def _apply_interval(self) -> None:
+        """Have a running Auto Import use the interval that goes with the HUD being on or off."""
+        if self.importtimer is None:
+            return
+        entry = self.hudIntervalEntry if self._hud_is_on() else self.noHudIntervalEntry
+        interval = entry.value() * 1000
+        # Setting an interval starts the wait again, so an unchanged one is left alone.
+        if self.importtimer.interval() != interval:
+            self.importtimer.setInterval(interval)
+
+    def _save_intervals(self) -> None:
+        self._interval_save_timer.stop()
+        intervals = (self.hudIntervalEntry.value(), self.noHudIntervalEntry.value())
+        if intervals == self.config.get_auto_import_intervals():
+            return
+        try:
+            self.config.set_auto_import_intervals(*intervals)
+        except OSError:
+            log.exception("Could not save the import intervals")
+            self.addText(_("\nCould not save the import intervals. See the log for details."), "error")
+
+    def _save_pending_intervals(self) -> None:
+        """Save a change made just before the tab or fpdb is closed."""
+        timer = getattr(self, "_interval_save_timer", None)
+        # The widgets are already deleted when this comes from the interpreter's exit.
+        with suppress(RuntimeError):
+            if timer is not None and timer.isActive():
+                self._save_intervals()
+
+    def _hud_is_on(self) -> bool:
+        """Whether there is a HUD to import for: one asked to quit gets no more hands."""
+        return self.pipe_to_hud is not None and self._hud_quit_asked_at is None
 
     def apply_theme(self, theme_name="dark_purple.xml") -> None:
         """Apply a qt_material theme to the widget."""
@@ -1019,7 +1078,6 @@ class GuiAutoImport(QWidget):
         self.addText("\nStopping Auto Import. Global lock released.", "unlock")
         self.progressBar.setVisible(False)
         self.statusLabel.setText(_("Ready"))
-        self.intervalEntry.setEnabled(True)
         self.startButton.setEnabled(True)
         self._update_hud_status()
 
@@ -1303,8 +1361,8 @@ class GuiAutoImport(QWidget):
         HUD is itself a GUI overlay, so a display must be available.
 
         Args:
-            interval: Seconds between import cycles. Defaults to the ``interval``
-                import parameter from the configuration.
+            interval: Seconds between import cycles. Defaults to the configured
+                interval for the HUD being on, or off, as it is at that moment.
             launch_hud: Whether to spawn the HUD_main subprocess. Set False to run
                 a pure background importer with no HUD.
 
@@ -1312,19 +1370,20 @@ class GuiAutoImport(QWidget):
             int: Process exit code (0 on clean shutdown, 1 if the global lock is
             unavailable).
         """
-        if interval is None:
-            try:
-                interval = int(self.config.get_import_parameters().get("interval"))
-            except (TypeError, ValueError):
-                interval = 10
-        interval = max(1, interval)
+        with_hud, without_hud = self.config.get_auto_import_intervals()
+        if interval is not None:
+            with_hud = without_hud = max(1, interval)
 
         lock = self.settings.get("global_lock")
         if lock is not None and not lock.acquire(wait=False, source="AutoImport"):
             log.error("Auto Import aborted: global lock not available (another fpdb import running?).")
             return 1
 
-        log.info("Headless auto-import started (interval: %ss). Press Ctrl+C to stop.", interval)
+        log.info(
+            "Headless auto-import started (interval: %ss with the HUD, %ss without). Press Ctrl+C to stop.",
+            with_hud,
+            without_hud,
+        )
         self.doAutoImportBool = True
 
         if launch_hud and self.pipe_to_hud is None:
@@ -1353,7 +1412,7 @@ class GuiAutoImport(QWidget):
                 if isinstance(getattr(self.importer, "storage_fault", None), Exception):
                     log.error("Stopping headless auto-import: the database is damaged (#969).")
                     return 1
-                time.sleep(interval)
+                time.sleep(with_hud if self._hud_is_on() else without_hud)
         except KeyboardInterrupt:
             log.info("Stopping headless auto-import (interrupt received).")
         finally:
@@ -1653,7 +1712,7 @@ class GuiAutoImport(QWidget):
         self._update_hud_status()
 
     def _update_hud_status(self) -> None:
-        """Say what the HUD is doing, above all when it is on with nothing feeding it."""
+        """Say what the HUD is doing, above all when nothing feeds it, and import at the matching interval."""
         hud = self.pipe_to_hud is not None
         if hud and self._hud_quit_asked_at is not None:
             text = _("Stopping the HUD...")
@@ -1664,6 +1723,7 @@ class GuiAutoImport(QWidget):
         else:
             text = _("HUD off.")
         self.hudStatusLabel.setText(text)
+        self._apply_interval()
 
     def _check_hud_process(self) -> None:
         """Report a HUD process that has exited, during its startup or later."""
@@ -1729,7 +1789,6 @@ class GuiAutoImport(QWidget):
         """Restore the checkbox without running the stop handler for an unstarted session."""
         with QSignalBlocker(self.startButton):
             self.startButton.setChecked(False)
-        self.intervalEntry.setEnabled(True)
         self.progressBar.setVisible(False)
         self.statusLabel.setText(_("Ready"))
 
@@ -1748,7 +1807,6 @@ class GuiAutoImport(QWidget):
                 if callable(reset_fault):
                     reset_fault()
                 self.doAutoImportBool = True
-                self.intervalEntry.setEnabled(False)
                 self.progressBar.setVisible(True)
                 self.statusLabel.setText(_("Auto Import Running..."))
                 self._update_hud_status()
@@ -1757,10 +1815,10 @@ class GuiAutoImport(QWidget):
                     self.updatePaths()
                     self.do_import()
                     self.start_swc_native_capture()
-                    interval = self.intervalEntry.value()
                     self.importtimer = QTimer(self)
                     self.importtimer.timeout.connect(self.do_import)
-                    self.importtimer.start(interval * 1000)
+                    self._apply_interval()
+                    self.importtimer.start()
                 except Exception:
                     log.exception("Could not start Auto Import")
                     self.addText(_("\nCould not start Auto Import. See the log for details."), "error")
@@ -1860,6 +1918,7 @@ class GuiAutoImport(QWidget):
         using them; it finishes on its own, holding what it holds.
         """
         self._teardown_config_observer()
+        self._save_pending_intervals()
         # Before anything that can wait: an injection cannot be taken back.
         self._cancel_swc_attach()
         self.stop_hud()

@@ -352,6 +352,22 @@ def test_an_import_setting_that_was_never_written_falls_back(config) -> None:
     assert imp["saveActions"] is False
 
 
+@pytest.mark.parametrize(
+    ("saved", "expected"),
+    [
+        ({"interval": "5", "intervalNoHud": ""}, (5, 5)),  # saved before there were two
+        ({"interval": "5", "intervalNoHud": "60"}, (5, 60)),
+        ({"interval": "", "intervalNoHud": "often"}, (10, 10)),
+        ({"interval": "0", "intervalNoHud": "-3"}, (1, 1)),
+        ({}, (10, 10)),
+    ],
+)
+def test_the_auto_import_intervals(config, saved, expected) -> None:
+    config.imp = SimpleNamespace(**saved)
+
+    assert config.get_auto_import_intervals() == expected
+
+
 def test_no_results_directory_falls_back_to_the_default_one(config) -> None:
     config.imp = SimpleNamespace(ResultsDirectory="")
 

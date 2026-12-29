@@ -2269,6 +2269,7 @@ class fpdb(QMainWindow):
             if isinstance(thread, GuiAutoImport.GuiAutoImport):
                 thread._cancel_swc_attach()
                 thread.stop_hud()
+                thread._save_pending_intervals()
 
         if self.db is not None:
             if self.db.backend == self.db.MYSQL_INNODB:

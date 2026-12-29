@@ -45,6 +45,8 @@ class Import:
         # pylint: disable=invalid-name  # the attribute names are the HUD_config.xml ones, read by name elsewhere
         self.node = node
         self.interval = cx.attr(node, "interval")
+        # Used while the HUD is off; empty in a configuration older than the setting.
+        self.intervalNoHud = cx.attr(node, "intervalNoHud")
         self.sessionTimeout = string_to_bool(cx.attr(node, "sessionTimeout"), default=30)
         self.ResultsDirectory = cx.attr(node, "ResultsDirectory")
         self.hhBulkPath = cx.attr(node, "hhBulkPath")
@@ -135,6 +137,30 @@ class ConfigImportMixin(ConfigBase):
         self.imp.importFilters = games
         imp_node = cx.find_all(self.doc, "import")[-1]
         cx.set_attr(imp_node, "importFilters", games)
+
+    def get_auto_import_intervals(self) -> tuple[int, int]:
+        """Seconds between auto imports with the HUD on and with it off.
+
+        The second is the first until it has been set.
+        """
+
+        def seconds(name: str, default: int) -> int:
+            try:
+                return max(1, int(getattr(self.imp, name, "")))
+            except (TypeError, ValueError):
+                return default
+
+        with_hud = seconds("interval", 10)
+        return with_hud, seconds("intervalNoHud", with_hud)
+
+    def set_auto_import_intervals(self, with_hud: int, without_hud: int) -> None:
+        """Set the seconds between auto imports with the HUD on and with it off, and save."""
+        self.imp.interval = str(with_hud)
+        self.imp.intervalNoHud = str(without_hud)
+        imp_node = cx.find_all(self.doc, "import")[-1]
+        cx.set_attr(imp_node, "interval", self.imp.interval)
+        cx.set_attr(imp_node, "intervalNoHud", self.imp.intervalNoHud)
+        self.save()
 
     def get_import_parameters(self):
         imp = {}
