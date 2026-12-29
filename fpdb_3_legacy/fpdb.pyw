@@ -2435,6 +2435,11 @@ class fpdb(QMainWindow):
                 return thread
         auto_import = GuiAutoImport.GuiAutoImport(self.settings, self.config, self.sql, self)
         self.threads.append(auto_import)
+        # Queued: the object must not go while it is still reporting the exit.
+        auto_import.hud_ended.connect(
+            lambda: self._release_auto_import(auto_import),
+            Qt.ConnectionType.QueuedConnection,
+        )
         return auto_import
 
     def _close_auto_import_or_hud(self, screen, auto_import) -> None:
@@ -2447,8 +2452,19 @@ class fpdb(QMainWindow):
         if other_open or (not hud_closed and auto_import.hud_is_running()):
             (auto_import.hudButton if hud_closed else auto_import.startButton).setChecked(False)
             return
+        self._release_auto_import(auto_import, end_hud=True)
+
+    def _release_auto_import(self, auto_import, *, end_hud: bool = False) -> None:
+        """Let go of the object behind the two screens once neither is open and its HUD is gone, or is to go."""
+        if auto_import not in self.threads:
+            return
+        if self.nb.indexOf(auto_import) >= 0 or self.nb.indexOf(auto_import.hud_screen) >= 0:
+            return
+        if auto_import.hud_is_running() and not end_hud:
+            return
         self.threads.remove(auto_import)
         auto_import.shutdown_workers()
+        auto_import.close_owned_database()
         auto_import.hud_screen.deleteLater()
         auto_import.deleteLater()
 

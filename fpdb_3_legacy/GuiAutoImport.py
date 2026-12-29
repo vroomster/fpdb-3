@@ -574,6 +574,8 @@ class SwCNativeTailingThread(QThread):
 
 class GuiAutoImport(QWidget):
     log_message = Signal(str, str)
+    #: The HUD process is gone, or did not start.
+    hud_ended = Signal()
 
     def __init__(self, settings, config, sql=None, parent=None, cli=False) -> None:
         if not cli:
@@ -1744,6 +1746,7 @@ class GuiAutoImport(QWidget):
             self.hudButton.setChecked(False)
         self.hudButton.setEnabled(True)
         self._update_hud_status()
+        self.hud_ended.emit()
 
     def _update_hud_status(self) -> None:
         """Say what the HUD is doing, above all when nothing feeds it, and import at the matching interval."""
@@ -1965,7 +1968,7 @@ class GuiAutoImport(QWidget):
         self._cancel_swc_attach()
         self.stop_hud()
         self._save_pending_intervals()
-        if not self.doAutoImportBool and self.importtimer is None:
+        if not self.doAutoImportBool and self.importtimer is None and not self._stop_cleanup_pending:
             return
         self.doAutoImportBool = False
         if self.importtimer:
@@ -1978,6 +1981,7 @@ class GuiAutoImport(QWidget):
             # this tab blocks every later import until the application is
             # restarted (#347).
             log.warning("AutoImport tab closed while an import was still running; adopting it to clean up after.")
+            self._stop_cleanup_pending = False  # no longer this widget's to do
             Importer.adopt_orphaned_import(self.import_thread, self._detached_cleanup())
             return
         self._stop_cleanup_pending = False
@@ -2157,12 +2161,15 @@ def main(argv=None):
     settings["cl_options"] = ".".join(argv)
 
     if options.gui is True:
-        from PySide6.QtWidgets import QApplication, QMainWindow
+        from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget
 
         app = QApplication([])
         i = GuiAutoImport(settings, config, None, None)
         main_window = QMainWindow()
-        main_window.setCentralWidget(i)
+        screens = QTabWidget()
+        screens.addTab(i, _("Auto Import"))
+        screens.addTab(i.hud_screen, _("HUD"))
+        main_window.setCentralWidget(screens)
         main_window.show()
         app.aboutToQuit.connect(i.shutdown_workers)
         app.exec()

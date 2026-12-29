@@ -694,6 +694,7 @@ def test_closing_one_screen_leaves_the_other_running(desktop):
     window.close_tab(0)
     process.wait.assert_called_once()
     assert (window.threads, window.nb_tab_names) == ([], [])
+    tab.importer.close.assert_called_once()
 
 
 def test_closing_auto_import_keeps_a_hud_whose_screen_is_not_open(desktop):
@@ -706,6 +707,58 @@ def test_closing_auto_import_keeps_a_hud_whose_screen_is_not_open(desktop):
     assert not tab.doAutoImportBool
     window.tab_hud(None)
     assert window.nb.currentWidget() is tab.hud_screen
+
+
+@pytest.mark.parametrize("asked", [True, False], ids=["asked to quit", "closed on its own"])
+def test_the_importer_goes_once_its_screens_and_the_hud_are_gone(desktop, asked):
+    window, _options, _launch = desktop
+    window.tab_auto_import(None)
+    window.tab_hud(None)
+    tab = window.threads[0]
+    tab.hudButton.setChecked(True)
+    if asked:
+        window.close_tab(window.nb_tab_names.index("HUD"))
+        window.close_tab(0)
+    else:
+        # Both screens gone with the HUD running: as when --autoimport started it.
+        window.nb.removeTab(window.nb_tab_names.index("HUD"))
+        window.nb_tab_names.remove("HUD")
+        window.threads.remove(tab.hud_screen)
+        window.close_tab(0)
+    assert window.threads == [tab]
+    tab.importer.close.assert_not_called()
+
+    tab.pipe_to_hud.poll.return_value = 0
+    tab._check_hud_process()
+    QApplication.processEvents()
+    assert window.threads == []
+    tab.importer.close.assert_called_once()
+
+
+def test_closing_both_screens_during_a_slow_import_gives_the_lock_back(desktop, monkeypatch):
+    window, _options, _launch = desktop
+    window.tab_auto_import(None)
+    window.tab_hud(None)
+    tab = window.threads[0]
+    lock = window.settings["global_lock"]
+    tab.startButton.setChecked(True)
+    tab.import_thread = MagicMock()
+    tab.import_thread.isRunning.return_value = True
+    tab.import_thread.wait.return_value = False
+    adopted = []
+    monkeypatch.setattr(GuiAutoImport.Importer, "adopt_orphaned_import", lambda *args: adopted.append(args))
+
+    window.close_tab(window.nb_tab_names.index("Auto Import"))
+    assert tab._stop_cleanup_pending
+    window.close_tab(0)
+    lock.release.assert_not_called()
+    [(thread, cleanup)] = adopted
+    assert thread is tab.import_thread
+    tab.import_thread.isRunning.return_value = False
+    tab._wait_for_import_worker_stop()
+    lock.release.assert_not_called()
+    cleanup()
+    lock.release.assert_called_once()
 
 
 def test_the_hud_screen_says_why_the_hud_did_not_start(desktop):
