@@ -1,8 +1,8 @@
 """What a PT4 HUD import tells the user, and saving it as an ``.fpdbhud`` package (#614).
 
-Both places that import a ``.pt4hud`` -- the Configure menu and HUD
+Both places that import a ``.pt4hud`` -- the HUD menu and HUD
 Preferences -- end on the same report: what was translated and every PT4 stat
-that was not. *Configure ▸ Convert PT4 HUD to .fpdbhud* saves a layout as a
+that was not. *HUD ▸ Convert PT4 HUD to .fpdbhud* saves a layout as a
 package that can be shared or re-imported without the PT4 file. Every box here
 is a static ``QMessageBox`` call, as elsewhere in the application.
 """
@@ -61,7 +61,7 @@ def show_import_summary(parent: Any, summary: dict) -> None:
 
     One static ``QMessageBox.information``, like every other report in the
     application, so a modal box never waits on a click nothing can give. Saving
-    the result as a package is *Configure ▸ Convert PT4 HUD to .fpdbhud*.
+    the result as a package is *HUD ▸ Convert PT4 HUD to .fpdbhud*.
     """
     lines = [
         _("Imported '%s'.") % summary["name"],
@@ -84,7 +84,7 @@ def show_import_summary(parent: Any, summary: dict) -> None:
 
 
 def convert_to_package(parent: Any) -> str | None:
-    """Configure ▸ Convert PT4 HUD to .fpdbhud: pick a ``.pt4hud``, then save it as a package."""
+    """HUD ▸ Convert PT4 HUD to .fpdbhud: pick a ``.pt4hud``, then save it as a package."""
     source, _filter = QFileDialog.getOpenFileName(
         parent, _("Convert PT4 HUD to .fpdbhud"), "", _("PT4 HUD layout (*.pt4hud);;All files (*)")
     )

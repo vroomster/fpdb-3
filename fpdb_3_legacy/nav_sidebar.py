@@ -72,9 +72,10 @@ NAVIGATION: tuple[NavGroup, ...] = (
         N_("Import"),
         (
             NavEntry(N_("Bulk import"), "tab_bulk_import", "Bulk Import"),
-            NavEntry(N_("Auto import and HUD"), "tab_auto_import", "HUD"),
+            NavEntry(N_("Auto import"), "tab_auto_import", "Auto Import"),
         ),
     ),
+    NavGroup(N_("HUD"), (NavEntry(N_("Live HUD"), "tab_hud", "HUD"),)),
 )
 
 
@@ -101,7 +102,7 @@ def report_for_tab(tab: str) -> NavEntry | None:
     """The entry of a report opened from the sidebar, which can be closed and opened again.
 
     None for a second copy of a report, which holds hands of its own, for the study
-    screens, which hold unsaved work, and for the import screens, which may be running.
+    screens, which hold unsaved work, and for the import and HUD screens, which may be running.
     """
     entry = entry_for_tab(tab)
     if entry is None or tab != base_tab_name(tab):

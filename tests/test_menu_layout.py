@@ -31,6 +31,7 @@ def test_top_level_menus_are_grouped_by_intent():
         "File",
         "Configure",
         "Import",
+        "HUD",
         "Cash",
         "Tournament",
         "Database",

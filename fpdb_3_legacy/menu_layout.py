@@ -129,13 +129,6 @@ def menu_layout() -> tuple[Menu, ...]:
             (
                 MenuItem(N_("Site Settings"), "dia_site_preferences"),
                 MenuItem(N_("Seat Settings"), "dia_site_preferences_seat"),
-                MenuItem(N_("HUD Preferences"), "dia_hud_preferences"),
-                MenuItem(
-                    N_("HUD Options"),
-                    "dia_hud_options",
-                    tip=N_("Choose the blinds, seats and period that new HUD tables start with"),
-                ),
-                MenuItem(N_("Manage HUD Sites"), "dia_manage_hud_sites"),
                 MenuItem(
                     N_("Auto Note Rules"),
                     "dia_auto_note_rules",
@@ -144,20 +137,10 @@ def menu_layout() -> tuple[Menu, ...]:
                 ),
                 MenuItem(N_("Import filters"), "dia_import_filters"),
                 MenuItem(
-                    N_("Import PT4 HUD (.pt4hud)"),
-                    "dia_import_pt4hud",
-                    tip=N_("Import a PokerTracker 4 HUD layout (stats + range charts)"),
-                    separator_before=True,
-                ),
-                MenuItem(
-                    N_("Convert PT4 HUD to .fpdbhud…"),
-                    "dia_convert_pt4hud",
-                    tip=N_("Save a PokerTracker 4 HUD layout as a package you can share or re-import"),
-                ),
-                MenuItem(
                     N_("Import PT4 Stats (.pt4stat)"),
                     "dia_import_pt4stat",
                     tip=N_("Import PokerTracker 4 custom statistics as declarative stat descriptors"),
+                    separator_before=True,
                 ),
                 MenuItem(
                     N_("Stat Packs"),
@@ -171,7 +154,7 @@ def menu_layout() -> tuple[Menu, ...]:
             N_("Import"),
             (
                 MenuItem(N_("Bulk Import"), "tab_bulk_import", "Ctrl+B"),
-                MenuItem(N_("HUD and Auto Import"), "tab_auto_import", "Ctrl+A"),
+                MenuItem(N_("Auto Import"), "tab_auto_import", "Ctrl+A"),
                 MenuItem(
                     N_("From Another Tracker…"),
                     "dia_tracker_migration",
@@ -181,6 +164,30 @@ def menu_layout() -> tuple[Menu, ...]:
                     N_("PokerTracker 4 Notes…"),
                     "dia_tracker_notes",
                     tip=N_("Add PokerTracker 4 player notes and tags to fpdb's notes, never overwriting one"),
+                ),
+            ),
+        ),
+        Menu(
+            N_("HUD"),
+            (
+                MenuItem(N_("Live HUD"), "tab_hud", tip=N_("Start and stop the HUD")),
+                MenuItem(N_("HUD Preferences"), "dia_hud_preferences"),
+                MenuItem(
+                    N_("HUD Options"),
+                    "dia_hud_options",
+                    tip=N_("Choose the blinds, seats and period that new HUD tables start with"),
+                ),
+                MenuItem(N_("Manage HUD Sites"), "dia_manage_hud_sites"),
+                MenuItem(
+                    N_("Import PT4 HUD (.pt4hud)"),
+                    "dia_import_pt4hud",
+                    tip=N_("Import a PokerTracker 4 HUD layout (stats + range charts)"),
+                    separator_before=True,
+                ),
+                MenuItem(
+                    N_("Convert PT4 HUD to .fpdbhud…"),
+                    "dia_convert_pt4hud",
+                    tip=N_("Save a PokerTracker 4 HUD layout as a package you can share or re-import"),
                 ),
             ),
         ),

@@ -43,6 +43,7 @@ from fpdb_3_legacy.config_import import MAX_IMPORT_INTERVAL, MIN_IMPORT_INTERVAL
 from fpdb_3_legacy.disabled_sites import is_site_import_only
 from fpdb_3_legacy.hud_diagnostics import session_id
 from fpdb_3_legacy.hud_quit import QUIT_REQUEST
+from fpdb_3_legacy.hud_screen import HudScreen
 from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.interlocks import (
     HUD_ALREADY_RUNNING_EXIT_CODE,
@@ -704,11 +705,6 @@ class GuiAutoImport(QWidget):
         self.startButton.stateChanged.connect(self.startClicked)
         controlsLayout.addWidget(self.startButton)
 
-        self.hudButton = QCheckBox(_("Start HUD"))
-        self.hudButton.setToolTip(_("Show or hide the HUD without stopping Auto Import"))
-        self.hudButton.stateChanged.connect(self.hudClicked)
-        controlsLayout.addWidget(self.hudButton)
-
         # Add a progress indicator
         self.progressBar = QProgressBar()
         self.progressBar.setTextVisible(False)
@@ -728,10 +724,11 @@ class GuiAutoImport(QWidget):
         self.statusLabel.setProperty("class", "caption")
         mainLayout.addWidget(self.statusLabel)
 
-        self.hudStatusLabel = QLabel()
-        self.hudStatusLabel.setWordWrap(True)
-        self.hudStatusLabel.setProperty("class", "caption")
-        mainLayout.addWidget(self.hudStatusLabel)
+        # --- The HUD, on a screen of its own ---
+        self.hud_screen = HudScreen(self.parent)
+        self.hudButton = self.hud_screen.start_button
+        self.hudButton.stateChanged.connect(self.hudClicked)
+        self.hudStatusLabel = self.hud_screen.status_label
         self._update_hud_status()
 
         self.addText(_("Auto Import Ready.\n"), "info")
@@ -1638,13 +1635,14 @@ class GuiAutoImport(QWidget):
         except Exception:
             error_msg = f"GuiAutoImport Error opening pipe: {traceback.format_exc()}"
             log.warning(error_msg)
-            self.addText(f"\n*** {error_msg}", "error")
+            self._report_hud_problem(f"\n*** {error_msg}", "error")
             self._hud_ended()
             return
         self._hud_timer = QTimer(self)
         self._hud_timer.timeout.connect(self._check_hud_process)
         self._hud_timer.start(HUD_POLL_MS)
         self.addText(_("\nHUD started."), "hud")
+        self.hud_screen.show_problem("")
         self._update_hud_status()
 
     def _start_hud_process(self) -> None:
@@ -1780,11 +1778,13 @@ class GuiAutoImport(QWidget):
                 return
             if self._hud_owns_lock():
                 self._hud_ready = True
+                if self._hud_late and not self.cli:
+                    self.hud_screen.show_problem("")
                 self.importer.setCallHud(True)
                 log.info("HUD process %s is running", process.pid)
             elif not self._hud_late and time.monotonic() - self._hud_launched_at > HUD_READY_WARNING_SECONDS:
                 self._hud_late = True
-                self.addText(
+                self._report_hud_problem(
                     _("\nThe HUD has not confirmed that it started, so it gets no hands yet. See HUD-log.txt."),
                     "warning",
                 )
@@ -1818,8 +1818,15 @@ class GuiAutoImport(QWidget):
         else:
             msg = f"HUD_main exited during startup with code {return_code}"
         log.error(msg)
-        self.addText(f"\n*** {msg}", "error")
+        self._report_hud_problem(f"\n*** {msg}", "error")
         self._hud_ended()
+
+    def _report_hud_problem(self, text: str, level: str) -> None:
+        """Log what went wrong with the HUD, and say it on the HUD's screen."""
+        self.addText(text, level)
+        if not self.cli:
+            # A traceback's last line says what happened; the log has the rest.
+            self.hud_screen.show_problem(text.strip().splitlines()[-1].removeprefix("*** "))
 
     def _reset_failed_start(self) -> None:
         """Restore the checkbox without running the stop handler for an unstarted session."""

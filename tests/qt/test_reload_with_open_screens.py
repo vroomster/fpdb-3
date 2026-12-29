@@ -72,7 +72,7 @@ def test_a_running_import_is_left_alone(qtbot) -> None:
     window = _reload(["HUD"], qtbot)
     assert (window.closed, window.opened, window.config.file) == ([], [], "new")
 
-    window = _reload(["HUD", "Bulk Import", "Graphs"], qtbot)
+    window = _reload(["HUD", "Auto Import", "Bulk Import", "Graphs"], qtbot)
     assert (window.closed, window.opened, window.config.file) == (["Graphs"], ["Graphs"], "new")
 
 

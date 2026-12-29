@@ -105,21 +105,17 @@ def test_opening_auto_import_does_not_trigger_global_default_detection() -> None
     """Auto Import performs enabled-site resolution later, after Start."""
     widget = SimpleNamespace(startButton=object())
     constructor = MagicMock(return_value=widget)
-    tab_auto_import = _load_method(
-        "tab_auto_import",
-        {
-            "GuiAutoImport": SimpleNamespace(GuiAutoImport=constructor),
-            "options": SimpleNamespace(autoimport=False),
-        },
-    )
+    tab_auto_import = _load_method("tab_auto_import", {"options": SimpleNamespace(autoimport=False)})
+    auto_import = _load_method("_auto_import", {"GuiAutoImport": SimpleNamespace(GuiAutoImport=constructor)})
 
     settings = {"global_lock": object(), "db-host": "localhost"}
     config = MagicMock()
     config.get_default_paths.side_effect = AssertionError("opening the tab must remain passive")
     window = _tab_host(settings, config)
+    window._auto_import = lambda: auto_import(window)
 
     tab_auto_import(window, None)
 
     config.get_default_paths.assert_not_called()
     constructor.assert_called_once_with(settings, config, window.sql, window)
-    assert window.threads == [widget]
+    assert widget in window.threads
