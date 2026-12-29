@@ -837,3 +837,23 @@ def test_refreshing_the_settings_stays_on_the_database_in_use(desktop):
     assert window.config.db_selected == "chosen"
     window.config.reload.side_effect = lambda: False
     assert not window._refresh_config("chosen")
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_auto_import_waits_for_the_import_asked_for_in_the_setup(desktop, monkeypatch, started):
+    window, options, _launch = desktop
+    tab = MagicMock(spec=["import_configured_folders", "import_ended"])
+    tab.import_configured_folders.return_value = started
+    names = type(window).import_configured_folders.__globals__
+    monkeypatch.setattr(names["GuiBulkImport"], "GuiBulkImport", MagicMock)
+    window.nb = MagicMock()
+    window.nb.currentWidget.return_value = tab
+    monkeypatch.setattr(window, "tab_bulk_import", MagicMock())
+    start = MagicMock()
+    monkeypatch.setattr(window, "tab_auto_import", start)
+    window.import_configured_folders(then_auto_import=True)
+    if started:
+        start.assert_not_called()
+        tab.import_ended.connect.call_args.args[0]()
+    start.assert_called_once()
+    assert options.autoimport

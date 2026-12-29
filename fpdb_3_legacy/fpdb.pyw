@@ -1432,12 +1432,25 @@ class fpdb(QMainWindow):
             self.config.db_selected = database
         return True
 
-    def import_configured_folders(self) -> None:
-        """Open Bulk Import and start it on the folders of every room set up."""
+    def import_configured_folders(self, *, then_auto_import: bool = False) -> None:
+        """Open Bulk Import and start it on the folders of every room set up.
+
+        ``then_auto_import`` starts Auto Import when it is over: the two cannot run together.
+        """
         self.tab_bulk_import(None)
         tab = self.nb.currentWidget()
-        if isinstance(tab, GuiBulkImport.GuiBulkImport):
-            tab.import_configured_folders()
+        started = isinstance(tab, GuiBulkImport.GuiBulkImport) and tab.import_configured_folders()
+        if not then_auto_import:
+            return
+        if started:
+            tab.import_ended.connect(self._start_auto_import, Qt.ConnectionType.SingleShotConnection)
+        else:
+            self._start_auto_import()
+
+    def _start_auto_import(self) -> None:
+        """Start Auto Import and its HUD, as --autoimport does."""
+        options.autoimport = True
+        self.tab_auto_import(None)
 
     def dia_site_preferences(self, widget, data=None) -> None:
         """Open modern site preferences dialog."""
@@ -3150,6 +3163,7 @@ class fpdb(QMainWindow):
         """Registers the GUI observer with the ConfigurationManager."""
         try:
             config_manager = ConfigurationManager()
+            config_manager.database_name = options.dbname
 
             # Initialize ConfigurationManager if not already done
             if not config_manager.initialized:
@@ -3335,9 +3349,12 @@ if __name__ == "__main__":
 
             import_now = run_first_setup(config_of_the_window(config), theme_manager, force=options.initialRun)
             ask_for_look(config, theme_manager)
+        auto_import_after = import_now and options.autoimport
+        if auto_import_after:
+            options.autoimport = False  # not with the window: it would keep the import from starting
         me = fpdb()
         if import_now:
-            QTimer.singleShot(0, me.import_configured_folders)
+            QTimer.singleShot(0, lambda: me.import_configured_folders(then_auto_import=auto_import_after))
 
         # Register main window with theme manager for future theme changes
         theme_manager._main_window = me

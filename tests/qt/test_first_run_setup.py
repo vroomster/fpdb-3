@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from PySide6.QtWidgets import QTreeWidget
+from PySide6.QtWidgets import QPushButton, QTreeWidget
 
 from fpdb_3_legacy import Configuration, first_run_setup, looks
 from fpdb_3_legacy.first_run_setup import Room, SetupGuide, apply_setup, needs_setup, run_first_setup
@@ -189,7 +189,7 @@ def test_the_rooms_found_are_named_as_in_the_settings(config, monkeypatch) -> No
         get_all_partypoker_skins=list,
         get_site_info=lambda network: result("/acr") if network == "ACR" else nothing,
     )
-    monkeypatch.setattr(first_run_setup, "DetectInstalledSites", lambda: detector)
+    monkeypatch.setattr(first_run_setup, "DetectInstalledSites", lambda config: detector)
     found = {room.site: room.hh_path for room in first_run_setup.find_rooms(config)}
     assert found == {"PokerStars.UK": "/uk", "PokerStars": "/xx", "Bet365.fr Poker": "/bet", "WinningPoker": "/acr"}
 
@@ -211,9 +211,11 @@ def test_every_configured_folder_is_imported_once(qtbot) -> None:
     qtbot.addWidget(tab.importDir)
     for label, path in (("A", "/a"), ("A (Tourney)", "/a/"), ("B", "/b")):
         tab._add_import_row(label, path, QIcon())
+    tab.load_button = QPushButton()
+    qtbot.addWidget(tab.load_button)
     picked: list[str] = []
     tab.load_clicked = lambda: picked.extend(item.text(0) for item in tab.import_tree.selectedItems())
-    tab.import_configured_folders()
+    assert not tab.import_configured_folders()  # nothing runs here
     assert picked == ["A", "B"]
     assert tab.importDir.text() == ""
 
@@ -255,6 +257,69 @@ def test_with_every_room_off_there_is_no_default_folder(config) -> None:
     for site in config.supported_sites.values():
         site.enabled = False
     assert config.get_default_paths()["hud-defaultPath"] == Configuration.MISSING_DEFAULT_PATH
+
+
+def test_a_room_turned_off_stays_off_when_it_is_found(qtbot, config, folder, monkeypatch) -> None:
+    config.edit_site("Winamax", "False", "me", folder, folder)
+    config.edit_site("Betclic", "True", "", folder, folder)  # on, with a folder but no name
+    config.save()
+    config = _reread(config)
+    _found(monkeypatch, Room("Winamax", "someone else", "/elsewhere"))
+    guide = _guide(qtbot, config)
+    qtbot.waitUntil(lambda: guide.next_button.isEnabled())
+    assert {site: row.use.isChecked() for site, row in guide.rows.items()} == {"Winamax": False, "Betclic": True}
+    guide.rows["Betclic"].name.setText("me")
+    apply_setup(config, guide)
+    saved = _reread(config).supported_sites
+    assert (saved["Winamax"].enabled, saved["Winamax"].screen_name) == (False, "me")
+    assert Path(saved["Winamax"].HH_path) == Path(folder)
+    assert saved["Betclic"].enabled
+
+
+def test_rooms_without_a_converter_are_not_offered(qtbot, config, monkeypatch) -> None:
+    _found(monkeypatch)
+    guide = _guide(qtbot, config)
+    assert guide.room_list.findData("Full Tilt Poker") < 0
+    assert guide.room_list.findData("PokerStars.UK") >= 0  # through its network's
+
+
+def test_one_installation_is_one_room(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "HUD_config.xml"
+    shutil.copyfile(ROOT / "HUD_config.xml", path)  # has ACR under three names
+    config = Configuration.Config(file=str(path))
+    for name in ("Americas Cardroom", "ACR Poker", "WinningPoker"):
+        config.supported_sites[name].enabled = False
+        config.supported_sites[name].screen_name = ""
+    acr = {"detected": True, "hhpath": "/acr", "heroname": "me", "tspath": "", "skin": "ACR Poker"}
+    detector = SimpleNamespace(
+        get_all_pokerstars_variants=list,
+        get_all_ipoker_skins=list,
+        get_all_partypoker_skins=list,
+        get_site_info=lambda network: acr if network == "ACR" else None,
+    )
+    monkeypatch.setattr(first_run_setup, "DetectInstalledSites", lambda config: detector)
+    assert [room.site for room in first_run_setup.find_rooms(config)] == ["ACR Poker"]
+    config.supported_sites["WinningPoker"].screen_name = "me"  # the one in use
+    assert [room.site for room in first_run_setup.find_rooms(config)] == ["WinningPoker"]
+
+
+def test_a_reload_stays_on_the_database_of_the_command_line(monkeypatch) -> None:
+    from fpdb_3_legacy import ConfigurationManager as module
+
+    asked: list[Any] = []
+
+    def load(**options):
+        asked.append(options)
+        raise ValueError
+
+    monkeypatch.setattr(module.Configuration, "Config", load)
+    manager = object.__new__(module.ConfigurationManager)
+    for name, value in vars(module.ConfigurationManager()).items():
+        setattr(manager, name, value)
+    manager.initialized, manager._config, manager._config_file_path = True, object(), "file.xml"
+    manager.database_name = "other"
+    manager.reload_config()
+    assert asked == [{"file": "file.xml", "dbname": "other"}]
 
 
 def test_the_old_message_is_gone() -> None:

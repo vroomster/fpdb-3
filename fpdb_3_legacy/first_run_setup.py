@@ -44,7 +44,8 @@ log = get_logger("first_run_setup")
 
 #: What the shipped configuration has where a player's own name goes. "Hero" is a
 #: player's name only in a room that is turned on: the template has it in rooms that are off.
-_NO_NAME = frozenset({"", "YOUR SCREEN NAME HERE", "YOUR_SCREEN_NAME"})
+_PLACEHOLDER = "YOUR SCREEN NAME HERE"
+_NO_NAME = frozenset({"", _PLACEHOLDER, "YOUR_SCREEN_NAME"})
 _TEMPLATE_NAMES = _NO_NAME | {"Hero"}
 
 #: Rooms the configuration calls by their network's or an older name.
@@ -74,6 +75,16 @@ def _is_set_up(site: Any) -> bool:
     return site.screen_name not in (_NO_NAME if site.enabled else _TEMPLATE_NAMES)
 
 
+def _is_untouched(site: Any) -> bool:
+    """Whether a room is as the template has it: nobody's, even where the template turns it on."""
+    return not _is_set_up(site) and (not site.enabled or not site.HH_path or _PLACEHOLDER in site.HH_path)
+
+
+def _can_be_read(config: Any, site: str) -> bool:
+    """Whether fpdb has a converter for the room's hands; the template lists rooms it has none for."""
+    return not is_site_disabled(site) and config.get_site_hhc(site) is not None
+
+
 def needs_setup(config: Any) -> bool:
     """True for a new player: no room has their name, and they have not been through the guide."""
     return not config.is_setup_done() and not any(_is_set_up(site) for site in config.supported_sites.values())
@@ -81,12 +92,12 @@ def needs_setup(config: Any) -> bool:
 
 def find_rooms(config: Any) -> list[Room]:
     """The rooms installed on this computer that the configuration knows, each once."""
-    detector = DetectInstalledSites()
+    detector = DetectInstalledSites(config=config)
     by_name = {site.replace(".", "").lower(): site for site in config.supported_sites}
     found: dict[str, Room] = {}
 
     def add(site: str | None, result: dict[str, Any]) -> None:
-        if site is None or site in found or is_site_disabled(site):
+        if site is None or site in found or not _can_be_read(config, site):
             return
         found[site] = Room(site, result["heroname"] or "", result["hhpath"], result.get("tspath") or "")
 
@@ -101,11 +112,19 @@ def find_rooms(config: Any) -> list[Room]:
             if result.get("hhpath"):
                 name = str(result.get(key, network_site))
                 add(by_name.get(name.replace(".", "").lower(), fallback), result)
+    networks: dict[str, list[str]] = {}
     for site in config.supported_sites:
-        network = network_for_site(site)
+        if _can_be_read(config, site):
+            networks.setdefault(network_for_site(site), []).append(site)
+    for network, sites in networks.items():
         info = detector.get_site_info(network)
-        if network not in ("PokerStars", "iPoker", "PartyGaming") and info and info["detected"]:
-            add(site, info)
+        if network in ("PokerStars", "iPoker", "PartyGaming") or not info or not info["detected"]:
+            continue
+        # One installation is one room, also where the settings know it by several names
+        # (ACR): the one the player uses, else the one named like it.
+        used = [site for site in sites if _is_set_up(config.supported_sites[site])]
+        named = [site for site in sites if site == info.get("skin")]
+        add((used or named or sites)[0], info)
     return list(found.values())
 
 
@@ -209,8 +228,11 @@ class SetupGuide(QDialog):
         self.pages.addWidget(self._start_page())
         layout.addLayout(self._buttons())
         for site in config.supported_sites.values():
-            if site.enabled and _is_set_up(site):
-                self._add_row(Room(site.site_name, site.screen_name, site.HH_path, site.TS_path), saved=True)
+            # One turned off is shown too, unticked: a search that finds it must not turn it on.
+            if not _is_untouched(site):
+                name = "" if site.screen_name in _NO_NAME else site.screen_name
+                row = self._add_row(Room(site.site_name, name, site.HH_path, site.TS_path), saved=True)
+                row.use.setChecked(site.enabled)
         self._show_page(0)
 
     # -- the steps
@@ -271,7 +293,7 @@ class SetupGuide(QDialog):
         row = QHBoxLayout()
         self.room_list = QComboBox()
         self.room_list.setAccessibleName(_("Poker room to add"))
-        sites = [site for site in self.config.supported_sites if not is_site_disabled(site)]
+        sites = [site for site in self.config.supported_sites if _can_be_read(self.config, site)]
         for site in sorted(sites, key=lambda name: room_label(name).lower()):
             self.room_list.addItem(room_label(site), site)
         self.add_button = QPushButton(_("Add this room"))
@@ -446,8 +468,8 @@ def apply_setup(config: Any, guide: SetupGuide) -> None:
         if room is not None:
             # edit_site only: the other names a player gave a room stay as they are.
             config.edit_site(name, "True", room.screen_name, room.hh_path, room.ts_path)
-        elif name in guide.rows or (rooms and site.enabled and not _is_set_up(site)):
-            # Unticked, or on in the template without ever having been the player's.
+        elif name in guide.rows or (rooms and site.enabled and _is_untouched(site)):
+            # Unticked, or on in the template and never the player's.
             cx.set_attr(config.get_site_node(name), "enabled", "False")
     if guide.updates is not None:
         config.set_check_for_updates(guide.updates.isChecked())

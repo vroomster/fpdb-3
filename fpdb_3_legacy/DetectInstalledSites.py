@@ -1905,13 +1905,13 @@ def network_for_site(site_name: str) -> str:
 class DetectInstalledSites:
     """Main class for detecting installed poker sites."""
 
-    def __init__(self, sitename: str = "All", hero_names: Iterable[str] = ()) -> None:
-        """Initialize site detector.
+    def __init__(self, sitename: str = "All", hero_names: Iterable[str] = (), config: Any = None) -> None:
+        """Initialize site detector, for ``config`` or else the default configuration file.
 
         ``hero_names`` are screen names to try in a folder that can be checked
         but not listed, such as a macOS sandbox container.
         """
-        self.config = Configuration.Config()
+        self.config = config if config is not None else Configuration.Config()
         self.sitestatusdict = {}
         self.sitename = sitename
         self.heroname = ""
