@@ -540,6 +540,18 @@ class GuiBulkImport(QWidget):
         item.setCheckState(0, Qt.CheckState.Unchecked)
         item.setIcon(0, icon)
 
+    def import_configured_folders(self) -> None:
+        """Import every configured folder, each once, as if the player had picked them all."""
+        root = self.import_tree.invisibleRootItem()
+        seen: set[str] = set()
+        for i in range(root.childCount()):
+            item = root.child(i)
+            folder = os.path.normcase(os.path.normpath(item.text(1)))
+            item.setSelected(folder not in seen)
+            seen.add(folder)
+        self.importDir.clear()  # one of the folders above, by default
+        self.load_clicked()
+
     def _check_selected_rows(self) -> None:
         """Tick exactly the selected rows: they are the ones load_clicked imports."""
         root = self.import_tree.invisibleRootItem()

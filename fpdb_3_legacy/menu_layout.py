@@ -127,6 +127,11 @@ def menu_layout() -> tuple[Menu, ...]:
         Menu(
             N_("Configure"),
             (
+                MenuItem(
+                    N_("Setup Guide"),
+                    "dia_setup_guide",
+                    tip=N_("Set up your poker rooms step by step"),
+                ),
                 MenuItem(N_("Site Settings"), "dia_site_preferences"),
                 MenuItem(N_("Seat Settings"), "dia_site_preferences_seat"),
                 MenuItem(

@@ -612,7 +612,6 @@ def test_loading_the_profile_keeps_the_intervals_in_step(desktop, monkeypatch):
     new.get_db_parameters.return_value = {"db-server": "sqlite"}
     load = MagicMock(side_effect=lambda **_k: old.set_auto_import_intervals.assert_called_once_with(with_hud=4) or new)
     monkeypatch.setattr(GuiAutoImport.Configuration, "Config", load)
-    window.display_config_created_dialogue = False
     window._configured_log_dir = new.dir_log
     window.lock = MagicMock()
     window.db = MagicMock(wrongDbVersion=False)

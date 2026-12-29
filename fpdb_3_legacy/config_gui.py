@@ -444,6 +444,17 @@ class ConfigGuiMixin(ConfigBase):
             cx.set_attr(general_node, "look_chosen", "true")
         self.save()
 
+    def is_setup_done(self) -> bool:
+        """Whether the player has been through the setup guide once, finished or not."""
+        return str(self.general.get("setup_done", "")).lower() == "true"
+
+    def set_setup_done(self) -> None:
+        """Remember in ``<general setup_done>`` that the setup guide was shown, and save."""
+        self.general["setup_done"] = "true"
+        for general_node in cx.find_all(self.doc, "general"):
+            cx.set_attr(general_node, "setup_done", "true")
+        self.save()
+
     def get_filter_presets(self) -> str | None:
         """The saved filter presets (#951), one JSON document, or None."""
         raw = self.general.get("filter_presets")

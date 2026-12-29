@@ -1393,6 +1393,34 @@ class fpdb(QMainWindow):
         except Exception as e:
             self.logger.error(f"Failed to open SwC Poker Console & Replayer: {e}")
 
+    def dia_setup_guide(self, widget=None, data=None) -> None:
+        """Configure > Setup Guide: the first start's steps again, from the poker rooms on."""
+        from fpdb_3_legacy.first_run_setup import SetupGuide, apply_setup
+
+        guide = SetupGuide(self.config, parent=self)
+        guide.later_button.setText(_("Cancel"))
+        guide.import_now.setChecked(False)
+        if not guide.exec():
+            return
+        import_now = bool(guide.rooms()) and guide.import_now.isChecked()
+        try:
+            apply_setup(self.config, guide)
+        except OSError as error:
+            log.exception("Could not save the setup")
+            self.warning_box(f"Could not save the configuration to {self.config.file}:\n{error}")
+            return
+        self.reload_config()
+        if import_now:
+            self.config.reload()  # also when a screen with work of its own put the reload off
+            self.import_configured_folders()
+
+    def import_configured_folders(self) -> None:
+        """Open Bulk Import and start it on the folders of every room set up."""
+        self.tab_bulk_import(None)
+        tab = self.nb.currentWidget()
+        if isinstance(tab, GuiBulkImport.GuiBulkImport):
+            tab.import_configured_folders()
+
     def dia_site_preferences(self, widget, data=None) -> None:
         """Open modern site preferences dialog."""
         from fpdb_3_legacy.ModernSitePreferences import ModernSitePreferencesDialog
@@ -2035,19 +2063,8 @@ class fpdb(QMainWindow):
 
         log.info(f"Logfile is {os.path.join(self.config.dir_log, 'fpdb-log.txt')}")
         log.info(f"load profiles {self.config.example_copy}")
-        log.info(f"{self.display_config_created_dialogue}")
         log.info(f"{self.config.wrongConfigVersion}")
 
-        if self.config.example_copy or self.display_config_created_dialogue:
-            self.info_box(
-                "Config file",
-                [
-                    "Config file has been created at " + self.config.file + ".",
-                    "Enter your screen_name and hand history path in the Site Preferences window"
-                    " (Main menu) before trying to import hands.",
-                ],
-            )
-            self.display_config_created_dialogue = False
         if self.config.wrongConfigVersion or self.config.config_reference_errors:
             warning = QMessageBox(self)
             warning.setIcon(QMessageBox.Warning)
@@ -3032,13 +3049,6 @@ class fpdb(QMainWindow):
         # Logger level is now controlled by Logger Dev Tool configuration
         # No need to override the level here as get_logger() handles this automatically
 
-        if options.initialRun:
-            self.display_config_created_dialogue = True
-            self.display_site_preferences = True
-        else:
-            self.display_config_created_dialogue = False
-            self.display_site_preferences = False
-
         if options.xloc is not None or options.yloc is not None:
             if options.xloc is None:
                 options.xloc = 0
@@ -3091,19 +3101,6 @@ class fpdb(QMainWindow):
 
         # Register GUI observer (ConfigurationManager already initialized dans load_profile)
         self._register_gui_observer()
-
-        if self.config.install_method == "app":
-            for site in list(self.config.supported_sites.values()):
-                if site.screen_name != "YOUR SCREEN NAME HERE":
-                    break
-            else:
-                options.initialRun = True
-                self.display_config_created_dialogue = True
-                self.display_site_preferences = True
-
-        if options.initialRun and self.display_site_preferences:
-            self.dia_site_preferences(None, None)
-            self.display_site_preferences = False
 
         if not options.errorsToConsole:
             fileName = os.path.join(self.config.dir_log, "fpdb-errors.txt")
@@ -3250,6 +3247,19 @@ def warn_if_app_translocated() -> bool:
     return True
 
 
+def config_of_the_window(config):
+    """The configuration the window will load: ``config``, unless ``-c`` names another file."""
+    if not options.config or not os.path.exists(os.path.expanduser(options.config)):
+        return config
+    if os.path.samefile(os.path.expanduser(options.config), config.file):
+        return config  # the same object: two would each save over the other's changes
+    try:
+        return Configuration.Config(file=options.config)
+    except ValueError:
+        log.exception("Could not read %s", options.config)
+        return config  # the window says what is wrong with the file
+
+
 if __name__ == "__main__":
     import time
 
@@ -3300,11 +3310,16 @@ if __name__ == "__main__":
 
         # Apply theme using ThemeManager to handle both built-in and custom themes
         theme_manager._apply_theme_to_application(saved_theme)
+        import_now = False
         if not options.hidden and not options.minimized:
+            from fpdb_3_legacy.first_run_setup import run_first_setup
             from fpdb_3_legacy.looks import ask_for_look
 
+            import_now = run_first_setup(config_of_the_window(config), theme_manager, force=options.initialRun)
             ask_for_look(config, theme_manager)
         me = fpdb()
+        if import_now:
+            QTimer.singleShot(0, me.import_configured_folders)
 
         # Register main window with theme manager for future theme changes
         theme_manager._main_window = me

@@ -934,6 +934,10 @@ class ThemeManager:  # pylint: disable=too-many-public-methods  # the themes' wh
             QLabel#mutedLabel {{
                 color: {c["muted_text"]};
             }}
+            QLabel#setupProblem {{
+                color: {c["graph_down"]};
+                font-weight: 600;
+            }}
             QLabel#totalsLabel {{
                 color: {c["window_text"]};
                 font-weight: 600;
