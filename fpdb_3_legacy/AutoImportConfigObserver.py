@@ -39,8 +39,6 @@ class AutoImportConfigObserver(ConfigObserver):
             "supported_sites.*.HH_path",  # Hand-history paths
             "supported_sites.*.TS_path",  # Tournament summary paths
             "supported_sites.*.enabled",  # Site enable/disable
-            "import.interval",  # Import interval with the HUD on
-            "import.intervalNoHud",  # Import interval with the HUD off
             "import.ImportFilters",  # Import filters
             "import.fastStoreHudCache",  # Cache options
             "import.saveActions",  # Save actions
@@ -74,7 +72,6 @@ class AutoImportConfigObserver(ConfigObserver):
             "HH_path": self._apply_path_change,
             "TS_path": self._apply_path_change,
             "enabled": self._apply_path_change,
-            "import.interval": self._apply_interval_change,
             "ImportFilters": self._apply_filter_change,
             "fastStoreHudCache": self._apply_cache_option_change,
             "saveActions": self._apply_action_option_change,
@@ -132,14 +129,6 @@ class AutoImportConfigObserver(ConfigObserver):
             return False
         else:
             return True
-
-    def _apply_interval_change(self, change: ConfigChange) -> bool:
-        """Show a new import interval, with the HUD on or off, and use it."""
-        if change.path == "import.intervalNoHud":
-            self.auto_import.show_intervals(without_hud=change.new_value)
-        else:
-            self.auto_import.show_intervals(with_hud=change.new_value)
-        return True
 
     def _apply_filter_change(self, change: ConfigChange) -> bool:
         """Apply an import filter change to the auto-importer.

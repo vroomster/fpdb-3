@@ -1527,6 +1527,8 @@ class fpdb(QMainWindow):
                 for thread in self.threads:
                     if hasattr(thread, "config"):
                         thread.config = self.config
+                    if isinstance(thread, GuiAutoImport.GuiAutoImport):
+                        thread.follow_intervals(self.config)
 
                 if shown in reports:
                     self._show_screen(report_for_tab(shown))
@@ -2074,7 +2076,7 @@ class fpdb(QMainWindow):
                     self.warning_box(f"Configuration upgrade failed: {exc}")
 
         for tab in import_tabs:
-            tab.follow_config(self.config)
+            tab.follow_intervals(self.config)
 
         # Set up application settings
         self.settings = {}

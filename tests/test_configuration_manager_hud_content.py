@@ -131,43 +131,71 @@ def test_import_intervals_reload_without_a_restart(manager) -> None:
     assert m.get_config().get_auto_import_intervals() == (7, 70)
 
 
-def test_saving_intervals_keeps_what_the_hud_wrote(manager) -> None:
+def test_saving_intervals_keeps_what_the_hud_wrote_and_no_unfinished_edit(manager) -> None:
     _m, cfg_path = manager
     config = Conf.Config(file=str(cfg_path))
-    config.db_selected = selected = list(config.supported_databases)[-1]
     hud = Conf.Config(file=str(cfg_path))
     _first_ss(hud.doc).setAttribute("rows", "9")
     hud.save()
+    _first_ss(config.doc).setAttribute("cols", "77")  # an edit in a dialog, not accepted yet
 
-    config.set_auto_import_intervals(7, 70)
+    assert config.set_auto_import_intervals(7, 70) == (7, 70)
 
     saved = Conf.Config(file=str(cfg_path))
     assert _first_ss(saved.doc).getAttribute("rows") == "9"
-    assert saved.get_auto_import_intervals() == (7, 70)
-    assert config.db_selected == selected
+    assert _first_ss(saved.doc).getAttribute("cols") != "77"
+    assert saved.get_auto_import_intervals() == config.get_auto_import_intervals() == (7, 70)
+    assert _first_ss(config.doc).getAttribute("cols") == "77"
+    assert config.changed_on_disk(), "it still lacks what the HUD wrote"
 
 
-def test_intervals_are_not_saved_over_a_file_that_cannot_be_read(manager) -> None:
+def test_an_interval_left_out_keeps_its_value_in_the_file(manager) -> None:
+    _m, cfg_path = manager
+    config = Conf.Config(file=str(cfg_path))
+    first = config.get_auto_import_intervals()[0]
+    assert config.set_auto_import_intervals(with_hud=3) == (3, first), "never set, it was the same as the other"
+    assert not config.changed_on_disk()
+
+    Conf.Config(file=str(cfg_path)).set_auto_import_intervals(without_hud=120)
+    assert config.set_auto_import_intervals(with_hud=4) == (4, 120)
+    assert config.get_auto_import_intervals() == (4, 120)
+
+
+def test_intervals_are_saved_to_a_file_without_an_import_section(manager) -> None:
+    from fpdb_3_legacy import config_xml as cx
+
+    _m, cfg_path = manager
+    config = Conf.Config(file=str(cfg_path))
+    doc = cx.parse_file(cfg_path)
+    for node in cx.find_all(doc, "import"):
+        cx.remove(doc, node)
+    cfg_path.write_text(cx.to_xml(doc), encoding="utf-8")
+    assert config.reload()
+
+    config.set_auto_import_intervals(7, 70)
+    assert Conf.Config(file=str(cfg_path)).get_auto_import_intervals() == (7, 70)
+
+
+@pytest.mark.parametrize("problem", ["half a file", "disk full", "busy"])
+def test_intervals_that_cannot_be_saved_stay_as_they_were(manager, monkeypatch, problem) -> None:
+    from fpdb_3_legacy import interlocks
+
     _m, cfg_path = manager
     config = Conf.Config(file=str(cfg_path))
     before = config.get_auto_import_intervals()
-    cfg_path.write_text("<half a file")
-
-    with pytest.raises(OSError, match="could not be read"):
-        config.set_auto_import_intervals(7, 70)
-    assert cfg_path.read_text() == "<half a file"
-    assert config.get_auto_import_intervals() == before
-
-
-def test_a_failed_interval_save_leaves_the_intervals_as_they_were(manager, monkeypatch) -> None:
-    _m, cfg_path = manager
-    config = Conf.Config(file=str(cfg_path))
-    before = config.get_auto_import_intervals()
-
-    def fail() -> None:
-        raise OSError("disk full")
-
-    monkeypatch.setattr(config, "save", fail)
-    with pytest.raises(OSError, match="disk full"):
-        config.set_auto_import_intervals(7, 70)
+    lock = interlocks.InterProcessLock(name="fpdb_config_file")
+    if problem == "half a file":
+        cfg_path.write_text("<half a file")
+    elif problem == "disk full":
+        monkeypatch.setattr(Conf, "_replace_with", lambda *_a, **_k: (_ for _ in ()).throw(OSError("disk full")))
+    else:
+        monkeypatch.setattr(interlocks.config_write_lock.__wrapped__, "__defaults__", (0.05,))
+        assert lock.acquire("the HUD")
+    text = cfg_path.read_text()
+    try:
+        with pytest.raises(OSError):
+            config.set_auto_import_intervals(7, 70)
+    finally:
+        lock.release()
+    assert cfg_path.read_text() == text
     assert config.get_auto_import_intervals() == before

@@ -24,6 +24,7 @@ from fpdb_3_legacy.config_common import (
     ConfigBase,
     string_to_bool,
 )
+from fpdb_3_legacy.interlocks import config_write_lock
 from fpdb_3_legacy.loggingFpdb import get_logger
 
 log = get_logger("configuration")
@@ -141,6 +142,24 @@ class RawTourneys:
 # end class RawTourneys
 
 
+def _import_node(doc):
+    """The import section in use, added to a configuration without one."""
+    nodes = cx.find_all(doc, "import")
+    if nodes:
+        return nodes[-1]
+    return cx.append(doc, cx.root(doc), cx.create_element(doc, "import"), indent="\n    ")
+
+
+def _intervals_of(imp: Import | None) -> tuple[int, int]:
+    with_hud = import_interval(getattr(imp, "interval", None))
+    return with_hud, import_interval(getattr(imp, "intervalNoHud", None), with_hud)
+
+
+def _write_intervals(node, intervals: tuple[int, int]) -> None:
+    for name, seconds in zip(("interval", "intervalNoHud"), intervals, strict=True):
+        cx.set_attr(node, name, seconds)
+
+
 class ConfigImportMixin(ConfigBase):
     """Read and edit the import settings."""
 
@@ -155,32 +174,40 @@ class ConfigImportMixin(ConfigBase):
 
         The second is the first until it has been set.
         """
-        with_hud = import_interval(getattr(self.imp, "interval", None))
-        return with_hud, import_interval(getattr(self.imp, "intervalNoHud", None), with_hud)
+        return _intervals_of(getattr(self, "imp", None))
 
-    def set_auto_import_intervals(self, with_hud: int, without_hud: int) -> None:
-        """Set the seconds between auto imports with the HUD on and with it off, and save.
+    def set_auto_import_intervals(self, with_hud: int | None = None, without_hud: int | None = None) -> tuple[int, int]:
+        """Save the seconds between auto imports with the HUD on and with it off, and return both.
+
+        One left out keeps the value it has in the file. Only the intervals are
+        saved: the file is read again first, so what the HUD wrote meanwhile
+        stays, and preferences being edited here are not saved along.
 
         Raises OSError, with the intervals as they were, when they cannot be saved.
         """
-        # The HUD writes its layouts to the same file from its own process.
-        if not self.refresh_from_disk():
-            msg = f"{self.file} changed on disk and could not be read again"
-            raise OSError(msg)
-        previous = (self.imp.interval, self.imp.intervalNoHud)
-        self._set_interval_attributes(str(import_interval(with_hud)), str(import_interval(without_hud)))
-        try:
-            self.save()
-        except OSError:
-            self._set_interval_attributes(*previous)
-            raise
+        with config_write_lock():
+            try:
+                doc = cx.parse_file(self.file)
+            except (SyntaxError, ValueError) as exc:
+                msg = f"{self.file} could not be read"
+                raise OSError(msg) from exc
+            saved = _intervals_of(Import(_import_node(doc)))
+            intervals = (
+                saved[0] if with_hud is None else import_interval(with_hud),
+                saved[1] if without_hud is None else import_interval(without_hud),
+            )
+            _write_intervals(_import_node(doc), intervals)
+            self.save_document(doc)
+        self.adopt_auto_import_intervals(*intervals)
+        return intervals
 
-    def _set_interval_attributes(self, with_hud: str, without_hud: str) -> None:
-        self.imp.interval = with_hud
-        self.imp.intervalNoHud = without_hud
-        imp_node = cx.find_all(self.doc, "import")[-1]
-        cx.set_attr(imp_node, "interval", with_hud)
-        cx.set_attr(imp_node, "intervalNoHud", without_hud)
+    def adopt_auto_import_intervals(self, with_hud: int, without_hud: int) -> None:
+        """Use intervals already saved, so that saving this configuration does not undo them."""
+        node = _import_node(self.doc)
+        _write_intervals(node, (with_hud, without_hud))
+        if getattr(self, "imp", None) is None:
+            self.imp = Import(node)
+        self.imp.interval, self.imp.intervalNoHud = str(with_hud), str(without_hud)
 
     def get_import_parameters(self):
         imp = {}

@@ -676,11 +676,11 @@ class GuiAutoImport(QWidget):
         mainLayout.addWidget(settingsGroup)
 
         with_hud, without_hud = self.config.get_auto_import_intervals()
-        self.hudIntervalEntry = self._interval_entry(with_hud)
+        self.hudIntervalEntry = self._interval_entry("with_hud", with_hud)
         settingsLayout.addRow(QLabel(_("With HUD on:")), self.hudIntervalEntry)
-        self.noHudIntervalEntry = self._interval_entry(without_hud)
+        self.noHudIntervalEntry = self._interval_entry("without_hud", without_hud)
         settingsLayout.addRow(QLabel(_("With HUD off:")), self.noHudIntervalEntry)
-        self._intervals_unsaved = False
+        self._unsaved_intervals: set[str] = set()
         self._interval_save_timer = QTimer(self)
         self._interval_save_timer.setSingleShot(True)
         self._interval_save_timer.setInterval(INTERVAL_SAVE_DELAY_MS)
@@ -736,7 +736,7 @@ class GuiAutoImport(QWidget):
 
         self.addText(_("Auto Import Ready.\n"), "info")
 
-    def _interval_entry(self, seconds: int) -> QSpinBox:
+    def _interval_entry(self, name: str, seconds: int) -> QSpinBox:
         """A field for an import interval, which takes effect at once and is saved shortly after."""
         entry = QSpinBox()
         entry.setRange(MIN_IMPORT_INTERVAL, MAX_IMPORT_INTERVAL)
@@ -744,28 +744,33 @@ class GuiAutoImport(QWidget):
         # Typing 30 must not import every 3 seconds on the way.
         entry.setKeyboardTracking(False)
         entry.setValue(seconds)
-        entry.valueChanged.connect(self._interval_changed)
+        entry.valueChanged.connect(lambda _seconds: self._interval_changed(name))
         return entry
 
-    def _interval_changed(self) -> None:
-        self._intervals_unsaved = True
+    def _interval_changed(self, name: str) -> None:
+        self._unsaved_intervals.add(name)
         self._apply_interval()
         self._interval_save_timer.start()
 
-    def show_intervals(self, with_hud: int | None = None, without_hud: int | None = None) -> None:
-        """Show and use intervals read from the configuration, unless a change made here is not saved yet."""
-        if self._intervals_unsaved:
-            return
-        for entry, seconds in ((self.hudIntervalEntry, with_hud), (self.noHudIntervalEntry, without_hud)):
-            if seconds is not None:
+    def _interval_entries(self) -> dict[str, QSpinBox]:
+        return {"with_hud": self.hudIntervalEntry, "without_hud": self.noHudIntervalEntry}
+
+    def follow_intervals(self, config: Any) -> None:
+        """Show and use the intervals of the configuration the main window has just loaded.
+
+        One changed here and not saved yet stays.
+        """
+        intervals = config.get_auto_import_intervals()
+        if config is not self.config:
+            self.config.adopt_auto_import_intervals(*intervals)
+        self._show_intervals(intervals)
+
+    def _show_intervals(self, intervals: tuple[int, int]) -> None:
+        for (name, entry), seconds in zip(self._interval_entries().items(), intervals, strict=True):
+            if name not in self._unsaved_intervals:
                 with QSignalBlocker(entry):
                     entry.setValue(seconds)
         self._apply_interval()
-
-    def follow_config(self, config: Any) -> None:
-        """Use the configuration the main window has just loaded, so that both save the same one."""
-        self.config = config
-        self.show_intervals(*config.get_auto_import_intervals())
 
     def _apply_interval(self) -> None:
         """Have a running Auto Import use the interval that goes with the HUD being on or off."""
@@ -779,20 +784,27 @@ class GuiAutoImport(QWidget):
 
     def _save_intervals(self) -> None:
         self._interval_save_timer.stop()
-        intervals = (self.hudIntervalEntry.value(), self.noHudIntervalEntry.value())
+        entries = self._interval_entries()
         try:
-            if intervals != self.config.get_auto_import_intervals():
-                self.config.set_auto_import_intervals(*intervals)
-            self._intervals_unsaved = False
+            saved = self.config.set_auto_import_intervals(
+                **{name: entries[name].value() for name in self._unsaved_intervals}
+            )
         except OSError:
             log.exception("Could not save the import intervals")
             self.addText(_("\nCould not save the import intervals. See the log for details."), "error")
+            return
+        self._unsaved_intervals.clear()
+        # The main window may have loaded the configuration again since this tab opened.
+        main_config = getattr(self.parent, "config", None)
+        if main_config is not None and main_config is not self.config:
+            main_config.adopt_auto_import_intervals(*saved)
+        self._show_intervals(saved)
 
     def _save_pending_intervals(self) -> None:
         """Save a change still waiting to be, or whose save failed."""
         # The widgets are already deleted when this comes from the interpreter's exit.
         with suppress(RuntimeError):
-            if getattr(self, "_intervals_unsaved", False):
+            if getattr(self, "_unsaved_intervals", None):
                 self._save_intervals()
 
     def _hud_is_on(self) -> bool:

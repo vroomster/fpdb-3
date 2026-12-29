@@ -32,6 +32,7 @@ from fpdb_3_legacy.hud_diagnostics import hand_trace_key
 from fpdb_3_legacy.hud_profiles import HudContext, HudPositionScope
 
 #    Standard Library modules
+from fpdb_3_legacy.interlocks import config_write_lock
 from fpdb_3_legacy.loggingFpdb import get_logger, hud_trace, hud_trace_enabled
 
 # logging has been set up in fpdb.py or HUD_main.py, use their settings:
@@ -424,7 +425,14 @@ class Hud:
                 log.exception("Error repositioning aux window")
 
     def save_layout(self) -> None:
-        """Ask each aux to save its layout back to the config object."""
+        """Ask each aux to save its layout back to the config object, and save that."""
+        try:
+            with config_write_lock():
+                self._save_layout()
+        except TimeoutError:
+            log.warning("HUD_config.xml is being written by another process; layout not saved")
+
+    def _save_layout(self) -> None:
         # The preferences dialog runs in the fpdb process and may have written
         # the file since this config was loaded; saving now would write this
         # stale DOM over those edits (#741). Reload first, then lay out on top,
