@@ -11,7 +11,7 @@ SwC changed what a chip is worth when it relaunched in 2018. Hands from before
 
 Privacy: the prices come from Coinbase's public API with no account and no
 identifier. The dates asked for start at the same fixed day for everybody, or
-at the last price already stored; they never follow the hands played.
+at the first day still without a price; they never follow the hands played.
 
 One price a day since 2019 is a few thousand short lines, kept in a JSON file
 next to the configuration, not in the hand database. Qt-free.
@@ -44,7 +44,7 @@ FILE_NAME = "btc_usd_daily.json"
 #: Coinbase returns at most 300 days for one request.
 _DAYS_PER_REQUEST = 300
 _TIMEOUT_SECONDS = 15
-#: How far back a day without a price of its own may borrow one: a new UTC day has none at first.
+#: How far back today may borrow a price: a new UTC day has none at first.
 _BORROW_DAYS = 3
 
 Reader = Callable[[str], Any]
@@ -108,10 +108,16 @@ class PriceBook:
             log.warning("The bitcoin prices could not be stored", exc_info=True)
 
     def price(self, day: date) -> float | None:
-        """The price of ``day``, or of the closest of the few days before it; None before 2019."""
+        """The closing price of ``day``, or None: before 2019, or without a final price.
+
+        Only today, which has not closed yet, takes the latest price there is.
+        """
         if day < FIRST_DAY:
             return None
         with self._lock:
+            if day < self._today():
+                final = self._fetched_on is not None and day < self._fetched_on
+                return self._prices.get(day) if final else None
             for back in range(_BORROW_DAYS + 1):
                 if (price := self._prices.get(day - timedelta(days=back))) is not None:
                     return price
@@ -128,22 +134,38 @@ class PriceBook:
         return rates
 
     def needs_update(self, days: Iterable[str]) -> bool:
-        """Whether a download could give one of ``days`` a price, or a final one."""
+        """Whether a download could give one of ``days`` a price, or a final one.
+
+        A day Coinbase left out of an earlier download is asked for again once a day.
+        """
         today = self._today()
         with self._lock:
             for text in days:
                 day = _parse_day(text)
                 if day is None or not FIRST_DAY <= day <= today:
                     continue
-                if day not in self._prices or self._fetched_on is None or day >= self._fetched_on:
+                if self._fetched_on is None or day >= self._fetched_on:
+                    return True
+                if day not in self._prices and self._fetched_on < today:
                     return True
         return False
+
+    def fetched_today(self) -> bool:
+        """Whether the last download was made on the current UTC day."""
+        return self._fetched_on == self._today()
+
+    def _first_needed(self) -> date:
+        """Where a download starts: the first day without a final price, whoever played on it."""
+        day = FIRST_DAY
+        while self._fetched_on is not None and day < self._fetched_on and day in self._prices:
+            day += timedelta(days=1)
+        return day
 
     def update(self) -> bool:
         """Download the days missing since the last time; False when they could not be read."""
         today = self._today()
         with self._lock:
-            start = max(FIRST_DAY, self._fetched_on) if self._fetched_on and self._prices else FIRST_DAY
+            start = self._first_needed()
         found: dict[date, float] = {}
         try:
             while start <= today:

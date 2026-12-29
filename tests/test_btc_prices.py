@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 from fpdb_3_legacy.btc_prices import FIRST_DAY, PriceBook
 
 TODAY = date(2026, 12, 29)
+GAP = datetime(2026, 12, 20, tzinfo=UTC).timestamp()
 
 
 class Market:
@@ -61,11 +62,33 @@ def test_chips_from_before_2019_are_never_priced(tmp_path) -> None:
     assert not book.needs_update(["2013-04-09", "nonsense"])
 
 
-def test_a_new_day_borrows_the_last_price_but_an_old_gap_does_not(tmp_path) -> None:
+def test_only_today_borrows_a_price(tmp_path) -> None:
     path = tmp_path / "p.json"
-    path.write_text(json.dumps({"fetched_on": "2026-12-20", "prices": {"2026-12-20": 40_000}}), encoding="utf-8")
+    prices = {"2026-12-26": 40_000, "2026-12-27": 41_000, "2026-12-28": 42_000}
+    path.write_text(json.dumps({"fetched_on": "2026-12-28", "prices": prices}), encoding="utf-8")
     book = PriceBook(path, reader=Market(), today=lambda: TODAY)
-    assert book.chip_rates(["2026-12-21", "2026-12-29"]) == {"2026-12-21": 0.04}
+    # The 28th was still trading when its price was read, so it is not that day's close.
+    assert book.chip_rates(["2026-12-27", "2026-12-28", "2026-12-29"]) == {
+        "2026-12-27": 0.041,
+        "2026-12-29": 0.042,
+    }
+    assert book.needs_update(["2026-12-28"])
+
+
+def test_a_day_missing_from_a_download_is_asked_again_once_a_day(tmp_path) -> None:
+    path = tmp_path / "p.json"
+    days = [FIRST_DAY + timedelta(days=n) for n in range((TODAY - FIRST_DAY).days)]
+    prices = {day.isoformat(): 40_000 for day in days if day != date(2026, 12, 20)}
+    path.write_text(json.dumps({"fetched_on": "2026-12-28", "prices": prices}), encoding="utf-8")
+    market = Market()
+    market_with_gap = lambda url: [row for row in market(url) if row[0] != GAP]  # noqa: E731
+    book = PriceBook(path, reader=market_with_gap, today=lambda: TODAY)
+    assert book.chip_rates(["2026-12-20"]) == {}
+    assert book.needs_update(["2026-12-20"])
+    assert book.update()
+    assert len(market.urls) == 1
+    assert "start=2026-12-20T" in market.urls[0]
+    assert not book.needs_update(["2026-12-20"])
 
 
 def test_a_failed_download_and_an_unreadable_file_leave_no_price(tmp_path) -> None:

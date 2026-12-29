@@ -137,7 +137,7 @@ def test_back_returns_to_the_group_it_came_from(tab) -> None:
 
 
 def test_views_regroup_within_the_drill_down_and_the_breadcrumb_clears_it(tab) -> None:
-    tab.drill_into((1, 7))
+    tab.drill_into((1, 7, "EUR"))
     tab.set_group_mode(BY_DATE)
     assert tab.proxy.rowCount() == 2  # the 20th and the 21st
 
@@ -219,7 +219,7 @@ def test_player_stats_only_show_where_they_describe_the_row(tab) -> None:
     vpip = _column(tab, "stat:0")
     assert not tab.table.isColumnHidden(vpip)
 
-    tab.drill_into((1, 7))
+    tab.drill_into((1, 7, "EUR"))
     tab.set_group_mode(BY_DESCRIPTION)
     assert not tab.table.isColumnHidden(_column(tab, "stat:0"))
 

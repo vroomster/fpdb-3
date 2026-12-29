@@ -104,6 +104,9 @@ def _rows(db, query: str) -> list[dict[str, object]]:
 def test_the_days_asked_for_are_the_ones_swc_was_played_on(db) -> None:
     days = {row[0] for row in db.execute(chip_days_query(SQLITE))}
     assert days == {"2026-12-28", "2026-12-29", "2018-05-01"}
+    conditions = "AND hp.playerId IN (2) AND h.startTime >= '2026-12-29'"
+    assert [row[0] for row in db.execute(chip_days_query(SQLITE, conditions))] == ["2026-12-29"]
+    assert not db.execute(chip_days_query(SQLITE, "AND hp.playerId IN (1)")).fetchall()
 
 
 def test_without_rates_a_query_is_untouched() -> None:

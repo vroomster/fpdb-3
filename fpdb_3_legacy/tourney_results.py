@@ -336,9 +336,14 @@ def in_usd(results: Iterable[TourneyResult], chip_rates: Mapping[str, float]) ->
     return converted
 
 
+def is_in_chips(result: TourneyResult) -> bool:
+    """Whether a tournament's amounts are SwC chips."""
+    return result.site == SWC_SITE and result.currency == SWC_CURRENCY
+
+
 def chip_day(result: TourneyResult) -> str | None:
     """The UTC day whose bitcoin price a SwC tournament is converted at; None for any other."""
-    if result.site != SWC_SITE or result.currency != SWC_CURRENCY or result.start is None:
+    if not is_in_chips(result) or result.start is None:
         return None
     return result.start.date().isoformat()
 
@@ -401,7 +406,8 @@ class Group:  # pylint: disable=too-many-instance-attributes  # a row and what i
 def group_key(mode: str, result: TourneyResult) -> tuple[Any, ...]:
     """Which row of the ``mode`` view a result is counted in."""
     if mode == BY_DESCRIPTION:
-        return (result.tourney_type_id, result.player_id)
+        # The currency last: SwC tournaments of one type can be in dollars or left in chips.
+        return (result.tourney_type_id, result.player_id, result.currency)
     if mode == BY_BUYIN:
         return (result.currency, round(result.cost, 2))
     if mode == BY_DATE:

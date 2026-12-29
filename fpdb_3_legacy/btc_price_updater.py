@@ -29,12 +29,15 @@ class PriceUpdater(QObject):
         self.book = book
         self.downloading = False
         self._last_attempt: float | None = None
+        self._failed = False
 
     def request(self, days: Collection[str]) -> None:
         """Download what ``days`` lack, unless that is running or was just tried."""
         if self.downloading or not self.book.needs_update(days):
             return
-        if self._last_attempt is not None and time.monotonic() - self._last_attempt < RETRY_SECONDS:
+        just_tried = self._last_attempt is not None and time.monotonic() - self._last_attempt < RETRY_SECONDS
+        # A UTC day that just ended has its closing price now: that is worth asking at once.
+        if just_tried and (self._failed or self.book.fetched_today()):
             return
         self.downloading = True
         self._last_attempt = time.monotonic()
@@ -45,6 +48,7 @@ class PriceUpdater(QObject):
         try:
             reached = self.book.update()
         finally:
+            self._failed = not reached
             self.downloading = False
             self.updated.emit(reached)
 

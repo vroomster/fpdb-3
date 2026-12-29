@@ -23,6 +23,9 @@ class FakeBook:
     def needs_update(self, days) -> bool:
         return any(day not in self.rates for day in days)
 
+    def fetched_today(self) -> bool:
+        return bool(self.rates)
+
     def update(self) -> bool:
         self.rates[DAY] = 0.05
         return True
@@ -60,7 +63,7 @@ def make_filters(qtbot, db) -> Filters:
 
 def choose_all_rooms(filters: Filters) -> None:
     data = [filters.heroList.itemData(index) for index in range(filters.heroList.count())]
-    filters.heroList.setCurrentIndex(data.index(("profile", ALL_ROOMS)))
+    filters.heroList.setCurrentIndex(data.index(ALL_ROOMS))
     filters.update_filters_for_hero()
 
 
@@ -119,5 +122,62 @@ def test_a_download_that_fails_says_so_and_does_not_loop(qtbot, fresh_db, two_ro
     filters.Button1.click()
     updater.started[0].run()
 
-    assert "not converted" in filters.applied_chips()[-1].text
+    assert "not in USD" in filters.applied_chips()[-1].text
     assert len(updater.started) == 1
+
+
+def test_prices_do_not_apply_edits_the_user_has_not_applied(qtbot, fresh_db, two_rooms, updater) -> None:
+    filters = make_filters(qtbot, fresh_db)
+    filters.apply_button = 1
+    loads = []
+
+    def load() -> None:
+        request = filters.mark_applied()
+        loads.append(filters.chip_rates({DAY}))
+        filters.mark_displayed(request)
+
+    filters.registerButton1Callback(load)
+    choose_all_rooms(filters)
+    filters.Button1.click()
+    filters.heroList.setCurrentIndex(0)
+
+    updater.started[0].run()
+
+    assert loads == [{}]
+    assert "refresh" in filters.applied_chips()[-1].text
+
+
+def test_the_same_prices_do_not_load_the_report_again(qtbot, fresh_db, two_rooms, updater) -> None:
+    updater.book.rates[DAY] = 0.05
+    filters = make_filters(qtbot, fresh_db)
+    filters.apply_button = 1
+    loads = []
+
+    def load() -> None:
+        request = filters.mark_applied()
+        loads.append(filters.chip_rates({DAY}))
+        filters.mark_displayed(request)
+
+    filters.registerButton1Callback(load)
+    choose_all_rooms(filters)
+    filters.Button1.click()
+    updater.updated.emit(True)
+    assert loads == [{DAY: 0.05}]
+
+
+def test_chips_without_a_day_are_said_not_to_be_in_dollars(qtbot, fresh_db, two_rooms, updater) -> None:
+    filters = make_filters(qtbot, fresh_db)
+    choose_all_rooms(filters)
+    request = filters.mark_applied()
+    assert filters.chip_rates(set(), undated=True) == {}
+    filters.mark_displayed(request)
+    assert "not in USD" in filters.applied_chips()[-1].text
+    assert not updater.started
+
+
+def test_the_view_is_no_configured_profile(qtbot, fresh_db, two_rooms) -> None:
+    assert ALL_ROOMS[0] != "profile"
+    filters = make_filters(qtbot, fresh_db)
+    choose_all_rooms(filters)
+    assert filters.getHeroes() == {}
+    assert filters.get_selected_hero_profile() is filters.all_rooms

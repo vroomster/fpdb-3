@@ -19,12 +19,13 @@ from PySide6.QtGui import QStandardItem, QStandardItemModel
 from fpdb_3_legacy import Card, gui_empty_state
 from fpdb_3_legacy.btc_prices import SWC_CURRENCY
 from fpdb_3_legacy.cell_colors import set_tone
+from fpdb_3_legacy.graph_money import population_currencies
 from fpdb_3_legacy.i18n import gettext as _
 from fpdb_3_legacy.loggingFpdb import get_logger
 from fpdb_3_legacy.ring_stats.base import DbWorker
 from fpdb_3_legacy.ring_stats.money import add_by_currency, single_currency
 from fpdb_3_legacy.session_analytics import build_sessions
-from fpdb_3_legacy.usd_conversion import in_usd
+from fpdb_3_legacy.usd_conversion import USD, in_usd
 
 log = get_logger("ring_stats_controller")
 
@@ -89,6 +90,10 @@ def _format_game_summary(sqlrow: tuple | list, colnames: list[str]) -> str:
         value += f" ante: {ante // 100.0:.2f}"
     if sqlrow[colnames.index("fast")] == 1:
         value += " " + fast_names.get(name, "Fast")
+    if "stakecurrency" in colnames and sqlrow[colnames.index("stakecurrency")] == SWC_CURRENCY:
+        # The stakes are in chips on both rows; the money columns are not.
+        converted = sqlrow[colnames.index("currency")] == USD
+        value += " " + (_("(results in USD)") if converted else _("(results in chips)"))
     return value
 
 colalias, colheading, colshowsumm, colshowposn, colformat, coltype, colxalign = (
@@ -359,9 +364,6 @@ class RingStatsController(QObject):
 
         debug_log(f"Filters: sites={sites}, heroes={heroes}, limits={limits}, seats={seats}, groups={groups}, dates={dates}, games={games}, currencies={currencies}")
 
-        # The same rates for every query of this refresh: its parts must add up.
-        self._chip_rates = filter_widget.chip_rates()
-
         # Reset states
         self._last_summary_stats = None
         self._last_profit_data = None
@@ -388,6 +390,9 @@ class RingStatsController(QObject):
             debug_log(f"Filtres incomplets ou invalides: {missing.value}")
             self.no_data_found.emit(missing.value)
             return
+
+        # The same rates for every query of this refresh: its parts must add up.
+        self._chip_rates = filter_widget.chip_rates(conditions=self._detail_sql)
 
         # The seats and sessions come from queries of their own: until they answer, or if
         # one fails, those of the previous selection must not stand beside the new summary.
@@ -512,6 +517,13 @@ class RingStatsController(QObject):
         import numpy as np
 
         if not result:
+            self._last_profit_data = ([], [], [], [], [])
+            self._check_and_emit_dashboard()
+            return
+
+        if len(population_currencies(row[5] for row in result if len(row) > 5)) > 1:
+            # Dollars and chips, or euros, have no running total in common: no curve, as in
+            # the Graph Viewer. The key numbers show each currency on its own.
             self._last_profit_data = ([], [], [], [], [])
             self._check_and_emit_dashboard()
             return
@@ -682,6 +694,11 @@ class RingStatsController(QObject):
             }
         return position_stats
 
+    @staticmethod
+    def _row_in_chips(row: Any, colnames: list) -> bool:
+        """Whether a combined report left this row in SwC chips, beside rows in dollars."""
+        return "stakecurrency" in colnames and row[colnames.index("currency")] == SWC_CURRENCY
+
     def _populate_model(self, model: QStandardItemModel, result: list, colnames: list, cols_to_show: list, holecards: bool) -> None:
         """Remplit le QStandardItemModel en conservant le formatage et les tooltips d'origine."""
         hgametypeid_idx = colnames.index("hgametypeid") if "hgametypeid" in colnames else -1
@@ -713,7 +730,10 @@ class RingStatsController(QObject):
                     # Valeur par défaut
                     item = QStandardItem("")
                     if value is not None and value != -999:
-                        item = QStandardItem(column[colformat] % value)
+                        text = column[colformat] % value
+                        if column[colalias] == "game" and holecards and self._row_in_chips(result[sqlrow], colnames):
+                            text += " " + _("(chips)")
+                        item = QStandardItem(text)
 
                         # Déterminer la valeur de tri (sortValue)
                         if column[colalias] == "game" and holecards:

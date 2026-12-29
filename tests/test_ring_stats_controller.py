@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from fpdb_3_legacy.ring_stats import controller
 
 
@@ -33,6 +35,25 @@ def test_game_summary_labels_unknown_stakes_without_breaking_known_levels() -> N
 
     assert controller._format_game_summary(unknown, colnames) == f"nl Holdem Bovada play {controller._('Unknown stakes')}"
     assert controller._format_game_summary(known, colnames) == "nl Holdem Bovada play 2 - 4"
+
+
+def test_a_combined_report_says_what_unit_the_results_of_chip_stakes_are_in() -> None:
+    colnames = ["minbigblind", "maxbigblind", "limittype", "category", "name", "currency", "ante", "fast", "stakecurrency"]
+    row = (200, 200, "nl", "holdem", "SealsWithClubs")
+    assert "results in USD" in controller._format_game_summary((*row, "USD", 0, 0, "mBTC"), colnames)
+    assert "results in chips" in controller._format_game_summary((*row, "mBTC", 0, 0, "mBTC"), colnames)
+    assert "results" not in controller._format_game_summary((*row, "USD", 0, 0, "USD"), colnames)
+
+
+def test_the_dashboard_draws_no_curve_through_two_currencies() -> None:
+    emitted = []
+    host = SimpleNamespace(is_current_result=lambda: True, _check_and_emit_dashboard=lambda: emitted.append(True))
+    rows = [(1, 5.0, 1, 5.0, 0.0, "USD"), (2, -900.0, 1, -900.0, 0.0, "mBTC")]
+
+    controller.RingStatsController._on_profit_query_finished(host, "profit", rows, [])
+
+    assert host._last_profit_data == ([], [], [], [], [])
+    assert emitted
 
 
 def test_async_is_the_default_outside_a_test_run(monkeypatch) -> None:

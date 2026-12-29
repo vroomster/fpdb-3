@@ -210,7 +210,7 @@ def test_ring_player_stats_totals_match_the_dollar_hands(open_screen) -> None:
     assert rows == [
         ("NL Holdem PokerStars.COM USD 1", "2", Decimal("-97.00")),
         ("PL Omahahilo PokerStars.COM USD 1", "1", Decimal("37.00")),
-        ("NL Holdem PokerStars.EU USD 0.00", "1", Decimal("8.80")),
+        ("NL Holdem PokerStars.EU USD 0.10", "1", Decimal("8.80")),
     ]
     dashboard = assembly.page.dashboard_tab
     # -47.00 + 8.80 + 37.00 - 50.00, in dollars only.

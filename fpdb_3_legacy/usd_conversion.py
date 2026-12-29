@@ -49,14 +49,16 @@ def day_sql(backend: int) -> str:
     return _DAY_SQL[backend]
 
 
-def chip_days_query(backend: int) -> str:
-    """The days SwC cash hands were played on."""
+def chip_days_query(backend: int, conditions: str = "") -> str:
+    """The days of the SwC cash hands that ``conditions`` (on h, hp and gt) select."""
     return f"""
         SELECT DISTINCT {day_sql(backend)}
         FROM Hands h
+        INNER JOIN HandsPlayers hp ON (hp.handId = h.id)
         INNER JOIN Gametypes gt ON (gt.id = h.gametypeId)
         INNER JOIN Sites s      ON (s.id = gt.siteId)
-        WHERE gt.type = 'ring' AND gt.currency = '{SWC_CURRENCY}' AND s.name = '{SWC_SITE}'"""
+        WHERE gt.type = 'ring' AND gt.currency = '{SWC_CURRENCY}' AND s.name = '{SWC_SITE}'
+        {conditions}"""
 
 
 def _rates_table(rates: Mapping[str, float]) -> str:
